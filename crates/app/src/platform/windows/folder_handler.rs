@@ -386,7 +386,7 @@ mod tests {
     const DIR_CMD: &str = r"Software\Classes\Folder\shell\open\command";
     const EXPLORE_CMD: &str = r"Software\Classes\Folder\shell\explore\command";
     const COM_SERVER: &str =
-        r"Software\Classes\CLSID\{8F3B6C21-4E7A-4D2B-9C5E-A1D04F7E3340}\LocalServer32";
+        r"Software\Classes\CLSID\{7595535D-4E6A-428B-80AD-A9991F2D2318}\LocalServer32";
     const STOCK_DELEGATE: &str = "{11dbb47c-a525-400b-9e80-a54615a090c0}";
 
     fn wait_for(cx: &mut TestAppContext, what: &str, done: impl Fn() -> bool) {

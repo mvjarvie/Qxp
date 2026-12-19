@@ -108,6 +108,8 @@ fn pack_interface_texts(manifest: &Path) {
     assert!(!keys.is_empty(), "no texts in {}", dir.display());
     let joined = |texts: &mut dyn Iterator<Item = &str>| {
         let texts: Vec<&str> = texts.collect();
+        // Qxp: the locales stay upstream's; only the name shown changes.
+        let texts: Vec<String> = texts.iter().map(|t| t.replace("Arke", "Qxp")).collect();
         assert!(
             texts.iter().all(|text| !text.contains('\0')),
             "a text in {} has a NUL in it",

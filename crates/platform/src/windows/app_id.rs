@@ -40,10 +40,10 @@ use windows::core::PCWSTR;
 use crate::types::WindowRef;
 
 /// The installed copy's ID (the installer's shortcuts carry it too, `installer/arke.iss`).
-pub const INSTALLED: &str = "Koimsurai.Arke";
+pub const INSTALLED: &str = "Mvjarvie.Qxp";
 
 /// What a relaunch shows: Arke's name.
-const DISPLAY_NAME: &str = "Arke";
+const DISPLAY_NAME: &str = "Qxp";
 
 /// The window properties Arke sets, the ID first.
 const KEYS: [PROPERTYKEY; 4] = [
@@ -566,7 +566,7 @@ mod tests {
         std::fs::write(&other, b"").unwrap();
         let link = |name: &str| root.join(name);
         make_link(&link("plain.lnk"), &exe, "", None);
-        make_link(&link("old.lnk"), &exe, "", Some("Koimsurai.Arke.old"));
+        make_link(&link("old.lnk"), &exe, "", Some("Mvjarvie.Qxp.old"));
         make_link(&link("background.lnk"), &exe, "--background", None);
         make_link(&link("folder.lnk"), &exe, r#""C:\Work""#, None);
         make_link(&link("current.lnk"), &exe, "", Some(INSTALLED));
@@ -626,14 +626,14 @@ mod tests {
     fn the_installed_copy_has_the_installers_id() {
         assert_eq!(
             for_exe(Path::new(r"C:\Program Files\Arke\arke.exe"), true),
-            "Koimsurai.Arke"
+            "Mvjarvie.Qxp"
         );
     }
 
     #[test]
     fn another_copy_has_an_id_of_its_own_from_its_path() {
         let portable = for_exe(Path::new(r"D:\Tools\Arke\arke.exe"), false);
-        assert!(portable.starts_with("Koimsurai.Arke."), "{portable}");
+        assert!(portable.starts_with("Mvjarvie.Qxp."), "{portable}");
         assert_ne!(portable, INSTALLED);
         assert_eq!(
             portable,

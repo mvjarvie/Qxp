@@ -1,0 +1,64 @@
+# Daily: merge Arke's newest stable release into main, test, and tag a Qxp release.
+# Pushes with a deploy key: the built-in token can't push upstream's workflow changes,
+# and a tag it pushes wouldn't start qxp-release.
+name: qxp-sync
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  sync:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          ssh-key: ${{ secrets.SYNC_KEY }}
+      - name: find a new Arke release
+        id: find
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh api repos/Koimsurai/Arke/releases/latest -q .tag_name)
+          git fetch --no-tags https://github.com/Koimsurai/Arke "refs/tags/$tag"
+          if git merge-base --is-ancestor FETCH_HEAD HEAD; then echo "up to date with $tag"; else echo "tag=$tag" >> "$GITHUB_OUTPUT"; fi
+      - name: merge
+        if: steps.find.outputs.tag
+        shell: bash
+        run: |
+          git config user.name mvjarvie
+          git config user.email 7937741+mvjarvie@users.noreply.github.com
+          git config merge.ours.driver true # for .gitattributes: our logo wins
+          git merge --no-edit -m "Merge Arke ${{ steps.find.outputs.tag }}" FETCH_HEAD
+      - uses: Swatinem/rust-cache@v2
+        if: steps.find.outputs.tag
+      - uses: taiki-e/install-action@v2
+        if: steps.find.outputs.tag
+        with:
+          tool: cargo-nextest
+      - name: test
+        if: steps.find.outputs.tag
+        run: cargo nextest run --locked --workspace --profile ci
+      - name: push and tag
+        if: steps.find.outputs.tag
+        shell: bash
+        run: |
+          version=$(bash tools/qxp/next-version.sh "${{ steps.find.outputs.tag }}")
+          git tag "v$version"
+          git push origin main "v$version"
+      - name: report the failure
+        if: failure() && steps.find.outputs.tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue create --title "No se pudo integrar Arke ${{ steps.find.outputs.tag }}" \
+            --body "Fusión o tests fallidos: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

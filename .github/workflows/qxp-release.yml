@@ -1,0 +1,40 @@
+# Qxp's own release: tag vX.Y.Z builds the x64 exe, signs it with our key and publishes it.
+# Upstream's workflows are disabled in this fork (Settings > Actions), not deleted, so merges stay clean.
+name: qxp-release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - name: build
+        shell: bash
+        env:
+          ARKE_CHANNEL: stable
+          ARKE_RELEASES_REPO: ${{ github.repository }}
+        run: |
+          export ARKE_VERSION="${GITHUB_REF_NAME#v}"
+          cargo build --locked --release -p arke-app --bin arke
+      - name: sign and publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          asset="arke-$version.exe" # the updater looks for this name
+          cp target/release/arke.exe "$asset"
+          sha256sum "$asset" > "$asset.sha256"
+          cargo install --locked rsign2
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/update.key"
+          rsign sign -W -s "$RUNNER_TEMP/update.key" -t "file:$asset version:$version" -x "$asset.minisig" "$asset"
+          rm "$RUNNER_TEMP/update.key"
+          gh release create "$GITHUB_REF_NAME" "$asset" "$asset.sha256" "$asset.minisig" --title "Qxp $version" --notes "Based on Arke ${GITHUB_REF_NAME}."

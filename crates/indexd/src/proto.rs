@@ -22,10 +22,10 @@ use arke_core::journal::{Change, Cursor, Listed};
 pub const VERSION: u32 = 1;
 /// Pipe the installed service listens on.
 #[cfg(windows)]
-pub const PIPE_NAME: &str = r"\\.\pipe\arke-indexd";
+pub const PIPE_NAME: &str = r"\\.\pipe\qxp-indexd";
 /// Windows service name (SCM).
 #[cfg(windows)]
-pub const SERVICE_NAME: &str = "ArkeIndex";
+pub const SERVICE_NAME: &str = "QxpIndex";
 /// Socket the installed service listens on (systemd's `RuntimeDirectory`).
 #[cfg(target_os = "linux")]
 pub const SOCKET_PATH: &str = "/run/arke-indexd/socket";
