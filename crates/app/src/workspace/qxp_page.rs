@@ -10,7 +10,7 @@ use super::Workspace;
 use super::pages::Owner;
 use crate::components::{Button, Dialog, DialogButtons};
 use crate::qxp::EditFile;
-use crate::qxp::editor::Editor;
+use crate::qxp::editor::{Editor, OpenFile};
 use crate::settings::QxpOnClose;
 use crate::theme;
 
@@ -64,6 +64,11 @@ impl Workspace {
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         let view = cx.new(|cx| Editor::new(path, cx));
         cx.observe(&view, |_, _, cx| cx.notify()).detach();
+        // A link to another document was followed.
+        cx.subscribe_in(&view, window, |this, _, open: &OpenFile, window, cx| {
+            this.edit_file(open.0.clone(), window, cx);
+        })
+        .detach();
         self.open_page_tab(window, cx);
         let owner = self.owner_here(true, cx);
         self.pages.editors.push(EditorPage { name, view, owner });

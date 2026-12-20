@@ -1434,7 +1434,23 @@ pub(super) static ROWS: &[Row] = &[
         editor::line_numbers,
     )
     .words(&["lines"])
-    .holds(on_off!(qxp_line_numbers)),
+    .holds(on_off!(qxp_code_numbers)),
+    Row::new(
+        (P::Qxp, G::Editor, 50),
+        "qxp-wrap",
+        "qxp.settings.wrap",
+        editor::wrap,
+    )
+    .words(&["wrap", "lines"])
+    .holds(on_off!(qxp_wrap)),
+    Row::new(
+        (P::Qxp, G::Editor, 60),
+        "qxp-pretty",
+        "qxp.settings.pretty",
+        editor::raw,
+    )
+    .words(&["markdown", "csv", "table"])
+    .holds(plain!(qxp_raw, |s| on_off(!s.qxp_raw))),
     // About and updates.
     Row::new(
         (P::About, G::AboutHead, 10),

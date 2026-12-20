@@ -50,6 +50,9 @@ foldhash = "0.2"
 # The program out of a Linux release tarball (`update.rs`); arke-core has it already
 tar.workspace = true
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "regex-fancy"] }
+# Qxp's editor: where a TOML or XML file is wrong
+toml = { version = "1.2", default-features = false, features = ["parse", "serde", "std"] }
+roxmltree = "0.21"
 two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
 
 # GPUI's Linux platform: without a window system it runs headless and opens no window.

@@ -7,6 +7,8 @@ use std::ops::Range;
 use arke_core::text::{TextEncoding, bom_len, decode_text};
 
 const UNDO_LIMIT: usize = 200;
+/// Undo steps are whole texts: the oldest go when they add up to more than this.
+const UNDO_BYTES: usize = 64 << 20;
 const INDENT: &str = "    ";
 const PAIRS: [(char, char); 6] = [
     ('(', ')'),
@@ -46,27 +48,33 @@ fn to_cp1252(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
+/// The text of a JSON without the space between its tokens.
+fn bare_json(text: &str) -> impl Iterator<Item = char> + '_ {
+    let (mut in_string, mut escaped) = (false, false);
+    text.chars().filter(move |&c| {
+        if in_string {
+            in_string = escaped || c != '"';
+            escaped = !escaped && c == '\\';
+            true
+        } else {
+            in_string = c == '"';
+            !c.is_ascii_whitespace()
+        }
+    })
+}
+
+/// Valid JSON in one line.
+pub(crate) fn compact_json(text: &str) -> Option<String> {
+    serde_json::from_str::<serde::de::IgnoredAny>(text).ok()?;
+    Some(bare_json(text).collect())
+}
+
 /// Valid JSON laid out one value to a line. Only the space between tokens changes: the order
 /// and the way values are written stay.
 pub(crate) fn pretty_json(text: &str) -> Option<String> {
     serde_json::from_str::<serde::de::IgnoredAny>(text).ok()?;
     let mut out = String::with_capacity(text.len() * 2);
-    let mut chars = text
-        .chars()
-        .filter({
-            let (mut in_string, mut escaped) = (false, false);
-            move |&c| {
-                if in_string {
-                    in_string = escaped || c != '"';
-                    escaped = !escaped && c == '\\';
-                    true
-                } else {
-                    in_string = c == '"';
-                    !c.is_ascii_whitespace()
-                }
-            }
-        })
-        .peekable();
+    let mut chars = bare_json(text).peekable();
     let (mut depth, mut in_string, mut escaped) = (0_usize, false, false);
     let new_line = |out: &mut String, depth: usize| {
         out.push('\n');
@@ -116,11 +124,26 @@ pub(crate) fn pretty_json(text: &str) -> Option<String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Format {
     pub(crate) encoding: TextEncoding,
-    bom: bool,
+    pub(crate) bom: bool,
     crlf: bool,
 }
 
 impl Format {
+    pub(crate) const UTF8: Self = Self {
+        encoding: TextEncoding::Utf8,
+        bom: false,
+        crlf: false,
+    };
+
+    /// UTF-8, with the mark at its start that says so or without it.
+    pub(crate) const fn utf8(self, bom: bool) -> Self {
+        Self {
+            encoding: TextEncoding::Utf8,
+            bom,
+            crlf: self.crlf,
+        }
+    }
+
     /// The format `text` can be written in: a code page file that got a letter its page lacks
     /// becomes UTF-8.
     pub(crate) fn fitting(self, text: &str) -> Self {
@@ -204,6 +227,14 @@ pub(crate) struct Buffer {
     typing: bool,
     /// The first byte changed since [`Buffer::take_changed`].
     changed: Option<usize>,
+    /// Goes up with every change of the text.
+    rev: u64,
+    /// The other carets (anchor, caret) while there is more than one.
+    extra: Vec<(usize, usize)>,
+    /// An edit by every caret is one undo step: `Some(true)` once it was taken.
+    group: Option<bool>,
+    /// What one level of indentation is in this file.
+    unit: String,
 }
 
 impl Buffer {
@@ -216,11 +247,60 @@ impl Buffer {
             redo: Vec::new(),
             typing: false,
             changed: None,
+            rev: 0,
+            extra: Vec::new(),
+            group: None,
+            unit: INDENT.to_owned(),
         }
+    }
+
+    pub(crate) const fn rev(&self) -> u64 {
+        self.rev
+    }
+
+    /// Takes the indentation the text already has: the tab, or its shortest run of spaces.
+    /// Returns its width in columns.
+    pub(crate) fn detect_indent(&mut self) -> usize {
+        let mut least = usize::MAX;
+        for line in self.text.lines().take(500) {
+            if line.starts_with('\t') {
+                "\t".clone_into(&mut self.unit);
+                return INDENT.len();
+            }
+            let spaces = line.len() - line.trim_start_matches(' ').len();
+            // One space is a comment's continuation, not a level.
+            if spaces > 1 && spaces < line.len() {
+                least = least.min(spaces);
+            }
+        }
+        if least > 8 {
+            // Nothing to go by: what Tab writes is a tab.
+            "\t".clone_into(&mut self.unit);
+            return INDENT.len();
+        }
+        self.unit = " ".repeat(least);
+        least
+    }
+
+    /// More text at the end (a program's output, a log that grew): not an edit, nothing to undo.
+    pub(crate) fn append(&mut self, more: &str) {
+        self.touched(self.text.len());
+        self.text.push_str(more);
+    }
+
+    /// The text as it is on disk now, the caret where it was.
+    pub(crate) fn reload(&mut self, text: String) {
+        let (caret, unit, rev) = (self.caret, std::mem::take(&mut self.unit), self.rev);
+        *self = Self::new(text);
+        self.unit = unit;
+        self.rev = rev;
+        self.touched(0);
+        self.move_to(caret, false);
     }
 
     fn touched(&mut self, at: usize) {
         self.changed = Some(self.changed.map_or(at, |c| c.min(at)));
+        self.rev += 1;
     }
 
     pub(crate) fn take_changed(&mut self) -> Option<usize> {
@@ -302,9 +382,11 @@ impl Buffer {
             return;
         }
         let typed = range.is_empty() && new.chars().count() == 1 && new != "\n";
-        if !(typed && self.typing) {
-            if self.undo.len() == UNDO_LIMIT {
-                self.undo.remove(0);
+        if !(typed && self.typing || self.group == Some(true)) {
+            self.group = self.group.map(|_| true);
+            let mut bytes: usize = self.undo.iter().map(|(t, _)| t.len()).sum();
+            while self.undo.len() == UNDO_LIMIT || (bytes > UNDO_BYTES && !self.undo.is_empty()) {
+                bytes -= self.undo.remove(0).0.len();
             }
             // shortcut: whole-text undo steps; fine under the 2 MB the editor opens.
             self.undo.push((self.text.clone(), self.caret));
@@ -334,9 +416,246 @@ impl Buffer {
         to.push((std::mem::replace(&mut self.text, text), self.caret));
         self.caret = caret.min(self.text.len());
         self.anchor = self.caret;
+        self.extra.clear();
         self.typing = false;
         self.touched(0);
         true
+    }
+
+    /// The selection of every caret, the main one's last.
+    pub(crate) fn selections(&self) -> Vec<(Range<usize>, usize)> {
+        self.extra
+            .iter()
+            .copied()
+            .chain([(self.anchor, self.caret)])
+            .map(|(a, c)| (a.min(c)..a.max(c), c))
+            .collect()
+    }
+
+    pub(crate) fn many(&self) -> bool {
+        !self.extra.is_empty()
+    }
+
+    /// Back to the main caret. False: it was the only one.
+    pub(crate) fn one_caret(&mut self) -> bool {
+        let many = self.many();
+        self.extra.clear();
+        many
+    }
+
+    /// One more caret, the main one from now on.
+    pub(crate) fn add_caret(&mut self, range: Range<usize>) {
+        let old = (self.anchor, self.caret);
+        self.select(range);
+        self.extra.push(old);
+        self.merge();
+    }
+
+    /// Carets that came to the same place are one.
+    fn merge(&mut self) {
+        let main = self.selection();
+        let mut kept: Vec<Range<usize>> = vec![main];
+        self.extra.retain(|&(a, c)| {
+            let range = a.min(c)..a.max(c);
+            let apart = kept
+                .iter()
+                .all(|k| *k != range && (range.end <= k.start || range.start >= k.end));
+            if apart {
+                kept.push(range);
+            }
+            apart
+        });
+    }
+
+    /// Each caret to its place in `to`, in the order of [`Buffer::selections`]; `extend` keeps
+    /// the selections' other ends.
+    pub(crate) fn move_all(&mut self, to: &[usize], extend: bool) {
+        let Some((&main, rest)) = to.split_last() else {
+            return;
+        };
+        for (pair, &at) in self.extra.iter_mut().zip(rest) {
+            pair.1 = self.text.floor_char_boundary(at.min(self.text.len()));
+            if !extend {
+                pair.0 = pair.1;
+            }
+        }
+        self.move_to(main, extend);
+        self.merge();
+    }
+
+    /// The word at `at`, or the one that ends there.
+    pub(crate) fn word_around(&self, at: usize) -> Range<usize> {
+        let part = |c: char| c.is_alphanumeric() || c == '_';
+        let start = self.text[..at].trim_end_matches(part).len();
+        let tail = &self.text[at..];
+        let end = self.text.len() - tail.trim_start_matches(part).len();
+        if start < end {
+            start..end
+        } else {
+            at..self.next(at)
+        }
+    }
+
+    /// Tab: to the next level, with what the file is indented with.
+    pub(crate) fn insert_indent(&mut self) {
+        let unit = self.unit.clone();
+        self.insert(&unit);
+    }
+
+    /// Does `edit` as each caret in turn, all in one undo step.
+    pub(crate) fn each(&mut self, mut edit: impl FnMut(&mut Self)) {
+        if self.extra.is_empty() {
+            edit(self);
+            return;
+        }
+        let main = (self.anchor, self.caret);
+        let mut all = std::mem::take(&mut self.extra);
+        all.push(main);
+        all.sort_by_key(|&(a, c)| a.min(c));
+        let at = all.iter().position(|&s| s == main).unwrap_or(0);
+        self.group = Some(false);
+        // How much the carets before moved the text of the ones after.
+        let mut moved = 0_isize;
+        let typing = self.typing;
+        let mut typed = typing;
+        for (anchor, caret) in &mut all {
+            self.anchor = anchor.saturating_add_signed(moved);
+            self.caret = caret.saturating_add_signed(moved);
+            self.typing = typing;
+            let before = self.text.len();
+            edit(self);
+            moved += self.text.len().cast_signed() - before.cast_signed();
+            typed = self.typing;
+            (*anchor, *caret) = (self.anchor, self.caret);
+        }
+        self.group = None;
+        self.typing = typed;
+        (self.anchor, self.caret) = all.remove(at);
+        self.extra = all;
+        self.merge();
+    }
+
+    /// Ctrl+D: the word at the caret, then the next place with the same text as one more caret.
+    pub(crate) fn add_next(&mut self) {
+        if self.selection().is_empty() {
+            let word = self.word_around(self.caret);
+            if self.text[word.clone()].trim() != "" {
+                self.select(word);
+            }
+            return;
+        }
+        let needle = self.selected().to_owned();
+        let Some(found) = self.find(&needle, self.selection().end, false) else {
+            return;
+        };
+        if self.selections().iter().all(|(r, _)| *r != found) {
+            self.add_caret(found);
+        }
+    }
+
+    /// Alt+Up/Down: the selected lines trade places with the one above or below.
+    pub(crate) fn move_lines(&mut self, up: bool) {
+        let lines = self.selected_lines();
+        let (from, to) = (self.anchor - lines.start, self.caret - lines.start);
+        let block = self.text[lines.clone()].to_owned();
+        let start = if up {
+            let Some(above) = lines.start.checked_sub(1) else {
+                return;
+            };
+            let first = self.text[..above].rfind('\n').map_or(0, |i| i + 1);
+            let other = self.text[first..above].to_owned();
+            self.replace(first..lines.end, &format!("{block}\n{other}"));
+            first
+        } else {
+            if lines.end == self.text.len() {
+                return;
+            }
+            let next = lines.end + 1;
+            let last = self.text[next..]
+                .find('\n')
+                .map_or(self.text.len(), |i| next + i);
+            let other = self.text[next..last].to_owned();
+            self.replace(lines.start..last, &format!("{other}\n{block}"));
+            lines.start + other.len() + 1
+        };
+        self.move_to(start + from, false);
+        self.move_to(start + to, true);
+    }
+
+    /// Shift+Alt+Up/Down: the selected lines again, the caret in the copy above or below.
+    pub(crate) fn duplicate_lines(&mut self, up: bool) {
+        let lines = self.selected_lines();
+        let (from, to) = (self.anchor, self.caret);
+        let block = self.text[lines.clone()].to_owned();
+        self.replace(lines.end..lines.end, &format!("\n{block}"));
+        let by = if up { 0 } else { block.len() + 1 };
+        self.move_to(from + by, false);
+        self.move_to(to + by, true);
+    }
+
+    /// Ctrl+Shift+K.
+    pub(crate) fn delete_lines(&mut self) {
+        let lines = self.selected_lines();
+        let range = if lines.end < self.text.len() {
+            lines.start..lines.end + 1
+        } else {
+            lines.start.saturating_sub(1)..lines.end
+        };
+        self.replace(range, "");
+    }
+
+    /// Every match of `needle` within `range`.
+    pub(crate) fn matches(&self, needle: &str, range: Range<usize>) -> Vec<Range<usize>> {
+        let needle = fold_case(needle);
+        let mut out = Vec::new();
+        let mut at = range.start;
+        while !needle.is_empty() && at < range.end {
+            match self.match_at(&needle, at) {
+                Some(found) if found.end <= range.end => {
+                    at = found.end;
+                    out.push(found);
+                }
+                _ => at = self.next(at),
+            }
+        }
+        out
+    }
+
+    /// Returns how many there were.
+    pub(crate) fn replace_all(&mut self, needle: &str, new: &str) -> usize {
+        let found = self.matches(needle, 0..self.text.len());
+        if found.is_empty() {
+            return 0;
+        }
+        let mut out = String::with_capacity(self.text.len());
+        let mut at = 0;
+        for range in &found {
+            out.push_str(&self.text[at..range.start]);
+            out.push_str(new);
+            at = range.end;
+        }
+        out.push_str(&self.text[at..]);
+        let caret = self.caret;
+        self.extra.clear();
+        self.replace(0..self.text.len(), &out);
+        self.move_to(caret, false);
+        found.len()
+    }
+
+    /// Enter in prose: a list goes on (`- `, `3. `, `- [ ] `, `> `), and ends on an empty item.
+    pub(crate) fn new_line_prose(&mut self, lists: bool) {
+        let at = self.selection().start;
+        let start = self.text[..at].rfind('\n').map_or(0, |i| i + 1);
+        let head = &self.text[start..at];
+        let Some((mark, next)) = lists.then(|| list_prefix(head)).flatten() else {
+            self.insert("\n");
+            return;
+        };
+        if head.len() == mark && self.selection().is_empty() {
+            self.replace(start..at, "");
+        } else {
+            self.insert(&format!("\n{next}"));
+        }
     }
 
     fn char_after(&self, at: usize) -> Option<char> {
@@ -411,7 +730,7 @@ impl Buffer {
             return;
         }
         let closing = indent.clone();
-        indent.push_str(if closing.contains('\t') { "\t" } else { INDENT });
+        indent.push_str(&self.unit);
         self.insert(&format!("\n{indent}"));
         if closes {
             let at = self.caret;
@@ -457,19 +776,25 @@ impl Buffer {
 
     /// Tab with several lines selected, and Shift+Tab.
     pub(crate) fn indent(&mut self, out: bool) {
+        let unit = self.unit.clone();
         self.map_lines(|line| {
             if out {
                 let spaces = line.len() - line.trim_start_matches(' ').len();
+                let level = if unit == "\t" {
+                    INDENT.len()
+                } else {
+                    unit.len()
+                };
                 let cut = if line.starts_with('\t') {
                     1
                 } else {
-                    spaces.min(INDENT.len())
+                    spaces.min(level)
                 };
                 line[cut..].into()
             } else if line.is_empty() {
                 line.into()
             } else {
-                format!("{INDENT}{line}").into()
+                format!("{unit}{line}").into()
             }
         });
     }
@@ -527,26 +852,28 @@ impl Buffer {
         Some((at, other))
     }
 
+    fn match_at(&self, needle: &[char], start: usize) -> Option<Range<usize>> {
+        let mut want = needle.iter();
+        for (i, c) in self.text[start..].char_indices() {
+            for low in c.to_lowercase() {
+                if want.next() != Some(&low) {
+                    return None;
+                }
+            }
+            if want.len() == 0 {
+                return Some(start..start + i + c.len_utf8());
+            }
+        }
+        None
+    }
+
     /// The next match of `needle` from `from`, ignoring case, going round the end.
     pub(crate) fn find(&self, needle: &str, from: usize, back: bool) -> Option<Range<usize>> {
-        let needle: Vec<char> = needle.chars().flat_map(char::to_lowercase).collect();
+        let needle = fold_case(needle);
         if needle.is_empty() {
             return None;
         }
-        let matches = |start: usize| {
-            let mut want = needle.iter();
-            for (i, c) in self.text[start..].char_indices() {
-                for low in c.to_lowercase() {
-                    if want.next() != Some(&low) {
-                        return None;
-                    }
-                }
-                if want.len() == 0 {
-                    return Some(start..start + i + c.len_utf8());
-                }
-            }
-            None
-        };
+        let matches = |start: usize| self.match_at(&needle, start);
         let starts = || self.text.char_indices().map(|(i, _)| i);
         if back {
             starts()
@@ -561,6 +888,35 @@ impl Buffer {
                 .find_map(matches)
         }
     }
+}
+
+fn fold_case(needle: &str) -> Vec<char> {
+    needle.chars().flat_map(char::to_lowercase).collect()
+}
+
+/// How long the list mark a line starts with is (its indent included), and what the next item
+/// starts with.
+fn list_prefix(line: &str) -> Option<(usize, String)> {
+    let body = line.trim_start();
+    let indent = &line[..line.len() - body.len()];
+    for mark in ["- [ ] ", "- [x] ", "- [X] "] {
+        if body.starts_with(mark) {
+            return Some((indent.len() + mark.len(), format!("{indent}- [ ] ")));
+        }
+    }
+    for mark in ["- ", "* ", "+ ", "> "] {
+        if body.starts_with(mark) {
+            return Some((indent.len() + mark.len(), format!("{indent}{mark}")));
+        }
+    }
+    let digits = body.bytes().take_while(u8::is_ascii_digit).count();
+    let number: u64 = body[..digits].parse().ok()?;
+    body[digits..].starts_with(". ").then(|| {
+        (
+            indent.len() + digits + 2,
+            format!("{indent}{}. ", number.saturating_add(1)),
+        )
+    })
 }
 
 #[cfg(test)]
@@ -614,6 +970,74 @@ mod tests {
         assert_eq!(b.find("F(", 0, false), Some(6..8));
         assert_eq!(b.find("{", 1, false), Some(0..1), "round the end");
         assert_eq!(b.find("zz", 0, false), None);
+    }
+
+    #[test]
+    fn several_carets_edit_as_one() {
+        let mut b = Buffer::new("uno dos uno dos uno".to_owned());
+        b.select(0..3);
+        b.add_next();
+        b.add_next();
+        b.add_next();
+        assert_eq!(b.selections().len(), 3, "each match once");
+        b.each(|b| b.insert("x"));
+        b.each(|b| b.insert("y"));
+        assert_eq!(b.text(), "xy dos xy dos xy");
+        b.each(|b| {
+            let at = b.caret();
+            b.replace(b.prev(at)..at, "");
+        });
+        assert_eq!(b.text(), "x dos x dos x");
+        assert!(b.undo(false) && b.undo(false));
+        assert!(b.undo(false), "one step for all the carets");
+        assert_eq!(b.text(), "uno dos uno dos uno");
+        assert!(!b.many());
+    }
+
+    #[test]
+    fn lines_move_double_and_go() {
+        let mut b = Buffer::new("a\nb\nc".to_owned());
+        b.move_to(2, false);
+        b.move_lines(true);
+        assert_eq!((b.text(), b.caret()), ("b\na\nc", 0));
+        b.move_lines(true);
+        assert_eq!(b.text(), "b\na\nc", "nothing above the first");
+        b.move_lines(false);
+        b.move_lines(false);
+        assert_eq!((b.text(), b.caret()), ("a\nc\nb", 4));
+        b.duplicate_lines(false);
+        assert_eq!((b.text(), b.caret()), ("a\nc\nb\nb", 6));
+        b.delete_lines();
+        b.move_to(0, false);
+        b.delete_lines();
+        assert_eq!(b.text(), "c\nb");
+    }
+
+    #[test]
+    fn replaces_all_and_finds_the_indent() {
+        let mut b = Buffer::new("Aa áÁ aa".to_owned());
+        assert_eq!(b.replace_all("a", "ñ"), 4);
+        assert_eq!(b.text(), "ññ áÁ ññ");
+        assert_eq!(b.replace_all("zz", ""), 0);
+        let mut b = Buffer::new("a:\n  b: 1\n".to_owned());
+        assert_eq!(b.detect_indent(), 2);
+        b.move_to(2, false);
+        b.new_line();
+        assert_eq!(b.text(), "a:\n  \n  b: 1\n");
+    }
+
+    #[test]
+    fn a_list_goes_on() {
+        let mut b = Buffer::new("  9. nueve".to_owned());
+        b.move_to(99, false);
+        b.new_line_prose(true);
+        assert_eq!(b.text(), "  9. nueve\n  10. ");
+        b.new_line_prose(true);
+        assert_eq!(b.text(), "  9. nueve\n", "an empty item ends it");
+        let mut b = Buffer::new("- [x] hecho".to_owned());
+        b.move_to(99, false);
+        b.new_line_prose(true);
+        assert!(b.text().ends_with("\n- [ ] "));
     }
 
     #[test]

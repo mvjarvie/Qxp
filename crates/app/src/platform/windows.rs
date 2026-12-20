@@ -10,6 +10,7 @@ pub(crate) mod pipe;
 pub(crate) mod placeholders;
 mod remote_clip;
 mod remote_drop;
+pub(crate) mod scripts;
 
 use rust_i18n::t;
 use std::path::{Path, PathBuf};

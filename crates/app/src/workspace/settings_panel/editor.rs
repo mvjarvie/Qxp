@@ -72,8 +72,26 @@ pub(super) fn line_numbers(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyE
         Icon::Menu,
         t!("qxp.settings.line_numbers"),
         None,
-        switch("qxp-line-numbers", p.s.qxp_line_numbers, |st| {
-            st.qxp_line_numbers = !st.qxp_line_numbers;
+        switch("qxp-line-numbers", p.s.qxp_code_numbers, |st| {
+            st.qxp_code_numbers = !st.qxp_code_numbers;
         }),
+    )
+}
+
+pub(super) fn wrap(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
+    card(
+        Icon::ViewFlow,
+        t!("qxp.settings.wrap"),
+        None,
+        switch("qxp-wrap", p.s.qxp_wrap, |st| st.qxp_wrap = !st.qxp_wrap),
+    )
+}
+
+pub(super) fn raw(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
+    card(
+        Icon::Preview,
+        t!("qxp.settings.pretty"),
+        Some(t!("qxp.settings.pretty_desc")),
+        switch("qxp-pretty", !p.s.qxp_raw, |st| st.qxp_raw = !st.qxp_raw),
     )
 }

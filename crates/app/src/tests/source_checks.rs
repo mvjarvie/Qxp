@@ -213,8 +213,10 @@ fn code_stays_in_its_layer() {
         "app/tests/live_recycle.rs",
         "app/tests/virtual_drop.rs",
     ];
-    // "Open in Terminal" starts the user's PowerShell; that is the feature, not a helper.
-    const STARTS_POWERSHELL: &str = "app/platform/windows.rs";
+    // "Open in Terminal" starts the user's PowerShell, and Qxp's editor runs a `.ps1`; that is
+    // the feature, not a helper.
+    const STARTS_POWERSHELL: &[&str] =
+        &["app/platform/windows.rs", "app/platform/windows/scripts.rs"];
     let sources = workspace_sources();
     let mut problems = Vec::new();
     for (name, path) in &sources {
@@ -243,7 +245,7 @@ fn code_stays_in_its_layer() {
                 problem("#[path]: name the file after its module");
             }
             if (code.contains("Command::new(\"powershell") || code.contains("Command::new(\"pwsh"))
-                && name != STARTS_POWERSHELL
+                && !STARTS_POWERSHELL.contains(&name.as_str())
             {
                 problem("PowerShell: use another process");
             }

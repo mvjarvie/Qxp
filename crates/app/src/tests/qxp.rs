@@ -128,3 +128,101 @@ fn the_editor_takes_tab_find_and_comment_over_the_window(cx: &mut TestAppContext
     cx.run_until_parked();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "uno\n\t// tres\n");
 }
+
+/// A window with `name` open in the editor, and the folder it is in.
+fn editing<'a>(
+    cx: &'a mut TestAppContext,
+    name: &str,
+    text: &str,
+) -> (
+    tempfile::TempDir,
+    Entity<crate::workspace::Workspace>,
+    &'a mut gpui::VisualTestContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(name), text).unwrap();
+    let fs = FakeFs::new();
+    fs.insert_many(dir.path(), 0);
+    fs.add_file(dir.path(), name, text.len() as u64);
+    let start = dir.path().to_str().unwrap().to_owned();
+    let (ws, cx) = setup_workspace(cx, fs, &start);
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "folder", loaded(&start));
+    cx.update(|_, cx| cx.set_global(crate::qxp::OpenDocuments));
+    cx.simulate_keystrokes("down f4");
+    cx.run_until_parked();
+    assert!(ws.update(cx, |ws, _| ws.editor_open()), "{name} opens");
+    (dir, ws, cx)
+}
+
+#[gpui::test]
+fn several_carets_and_whole_lines(cx: &mut TestAppContext) {
+    let (dir, _ws, cx) = editing(cx, "a.rs", "uno\ndos\nuno\n");
+    cx.simulate_keystrokes("ctrl-d ctrl-d");
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("end");
+    cx.simulate_input("1");
+    cx.simulate_keystrokes("escape ctrl-home alt-down shift-alt-down ctrl-s");
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("a.rs")).unwrap(),
+        "dos\nx1\nx1\nx1\n"
+    );
+}
+
+#[gpui::test]
+fn replace_all_and_go_to_a_line(cx: &mut TestAppContext) {
+    let (dir, _ws, cx) = editing(cx, "a.txt", "uno dos uno\ntres\n");
+    cx.simulate_keystrokes("ctrl-h");
+    cx.run_until_parked();
+    cx.simulate_input("uno");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape ctrl-g");
+    cx.run_until_parked();
+    cx.simulate_input("2");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("y ");
+    cx.simulate_keystrokes("ctrl-s");
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+        "uno dos uno\ny tres\n"
+    );
+}
+
+#[gpui::test]
+fn a_table_is_edited_cell_by_cell(cx: &mut TestAppContext) {
+    let (dir, _ws, cx) = editing(cx, "a.csv", "a;b\r\n\"x;1\";2\r\n3;4\r\n");
+    // The caret starts on the header.
+    cx.simulate_keystrokes("down");
+    cx.simulate_input("9");
+    cx.run_until_parked();
+    cx.simulate_input("8;7");
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    cx.simulate_input("z");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("delete ctrl-s");
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("a.csv")).unwrap(),
+        "a;b\r\n\"98;7\";z\r\n3;\r\n"
+    );
+}
+
+#[gpui::test]
+fn markdown_lists_go_on_and_the_view_changes(cx: &mut TestAppContext) {
+    let (dir, _ws, cx) = editing(cx, "a.md", "# T\n- [x] uno");
+    cx.simulate_keystrokes("ctrl-end enter");
+    cx.simulate_input("dos");
+    cx.simulate_keystrokes("ctrl-e up up home");
+    cx.simulate_input("#");
+    cx.simulate_keystrokes("ctrl-e ctrl-s");
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("a.md")).unwrap(),
+        "## T\n- [x] uno\n- [ ] dos"
+    );
+}

@@ -1024,7 +1024,9 @@ pub(crate) struct Settings {
     pub(crate) qxp_editor: bool,
     pub(crate) qxp_on_close: QxpOnClose,
     pub(crate) qxp_text_size: QxpTextSize,
-    pub(crate) qxp_line_numbers: bool,
+    pub(crate) qxp_code_numbers: bool,
+    pub(crate) qxp_wrap: bool,
+    pub(crate) qxp_raw: bool,
     /// What Ctrl+T does (#90).
     pub(crate) new_tab: NewTabAction,
     /// What closing the last tab does (#253, #255).
@@ -1412,7 +1414,9 @@ impl Default for Settings {
             qxp_editor: true,
             qxp_on_close: QxpOnClose::default(),
             qxp_text_size: QxpTextSize::default(),
-            qxp_line_numbers: false,
+            qxp_code_numbers: true,
+            qxp_wrap: false,
+            qxp_raw: false,
             new_tab: NewTabAction::default(),
             last_tab: LastTabAction::default(),
             density: Density::default(),

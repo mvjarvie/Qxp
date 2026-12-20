@@ -2,7 +2,9 @@
 
 pub(crate) mod bar;
 mod buffer;
+mod display;
 pub(crate) mod editor;
+mod family;
 mod highlight;
 mod markdown;
 
@@ -98,7 +100,11 @@ fn is_text_name(path: &std::path::Path) -> bool {
 
 /// F4 on a file opens it in the editor, which takes its own keys over the window's.
 pub(crate) fn bind_keys(cx: &mut gpui::App) {
-    use editor::{Comment, Find, FindNext, FindPrevious, Indent, Outdent};
+    use editor::{
+        AddNext, CaretDown, CaretUp, Comment, CopyDown, CopyUp, DeleteLine, Find, FindNext,
+        FindPrevious, GoToLine, Indent, MoveDown, MoveUp, Outdent, Replace, Run, ToggleFold,
+        ToggleView,
+    };
     use gpui::KeyBinding;
     const EDITOR: Option<&str> = Some("QxpEditor");
     cx.bind_keys([
@@ -111,6 +117,19 @@ pub(crate) fn bind_keys(cx: &mut gpui::App) {
         KeyBinding::new("ctrl-shift-7", Comment, EDITOR),
         KeyBinding::new("tab", Indent, EDITOR),
         KeyBinding::new("shift-tab", Outdent, EDITOR),
+        KeyBinding::new("ctrl-h", Replace, EDITOR),
+        KeyBinding::new("ctrl-g", GoToLine, EDITOR),
+        KeyBinding::new("ctrl-d", AddNext, EDITOR),
+        KeyBinding::new("alt-up", MoveUp, EDITOR),
+        KeyBinding::new("alt-down", MoveDown, EDITOR),
+        KeyBinding::new("shift-alt-up", CopyUp, EDITOR),
+        KeyBinding::new("shift-alt-down", CopyDown, EDITOR),
+        KeyBinding::new("ctrl-alt-up", CaretUp, EDITOR),
+        KeyBinding::new("ctrl-alt-down", CaretDown, EDITOR),
+        KeyBinding::new("ctrl-shift-k", DeleteLine, EDITOR),
+        KeyBinding::new("ctrl-m", ToggleFold, EDITOR),
+        KeyBinding::new("ctrl-e", ToggleView, EDITOR),
+        KeyBinding::new("f5", Run, EDITOR),
     ]);
 }
 

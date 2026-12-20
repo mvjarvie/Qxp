@@ -1,185 +1,479 @@
-//! The text editor a tab shows (F4 on a file). Long lines wrap; only the rows on screen are
-//! shaped. Unsaved text is kept as a draft, so closing the tab or the app loses nothing.
+//! The text editor a tab shows (F4 on a file). Each kind of file (`family.rs`) has its look and
+//! tools. Unsaved text is kept as a draft, so closing the tab or the app loses nothing.
 
+mod bars;
+mod grid;
+mod layout;
+mod paint;
+mod run;
+
+use std::cell::Cell;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, ElementInputHandler, Entity, EntityInputHandler,
-    FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
-    Point, ScrollEvent, ShapedLine, TextRun, UTF16Selection, Window, canvas, div, fill, point,
-    prelude::*, px, size,
+    App, Bounds, ClipboardItem, Context, EntityInputHandler, FocusHandle, Focusable, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent,
+    UTF16Selection, Window, px,
 };
-
 use rust_i18n::t;
 
-use super::buffer::{Buffer, Format, open_bytes, pretty_json};
-use super::highlight::{Highlighter, Kind, line_comment, syntax_for};
-use super::markdown;
-use crate::assets::Icon;
-use crate::components::{IconButton, field};
+use super::buffer::{Buffer, Format, compact_json, open_bytes, pretty_json};
+use super::display::{Act, web_addresses};
+use super::family::{Family, is_env};
+use super::highlight::{Highlighter, line_comment, syntax_for};
+use super::{has_extension, markdown};
 use crate::qxp::setting;
-use crate::settings::{QxpOnClose, QxpTextSize};
-use crate::text_input::{InputEvent, TextInput};
-use crate::theme;
-use crate::workspace::TooltipBelowExt as _;
+use crate::settings::QxpOnClose;
+use crate::text_input::TextInput;
+use layout::{Layout, Shown, Sizes};
 
 // shortcut: the whole text is in memory and copied on each edit; raise with a rope if needed.
 const MAX_BYTES: u64 = 2 << 20;
+/// Files up to this size are shown, without editing them. Of a bigger log, its end.
+const MAX_SHOWN: u64 = 50 << 20;
 const PAD: f32 = 12.;
 /// Height of the selection's tools.
 const TOOLS_H: f32 = 34.;
 /// Room kept for their width, so they stay inside the window.
-const TOOLS_W: f32 = 240.;
+const TOOLS_W: f32 = 276.;
+/// Width of the scroll bar.
+const BAR_W: f32 = 12.;
 
 gpui::actions!(
     qxp_editor,
-    [Find, FindNext, FindPrevious, Comment, Indent, Outdent]
+    [
+        Find,
+        FindNext,
+        FindPrevious,
+        Replace,
+        GoToLine,
+        Comment,
+        Indent,
+        Outdent,
+        AddNext,
+        MoveUp,
+        MoveDown,
+        CopyUp,
+        CopyDown,
+        CaretUp,
+        CaretDown,
+        DeleteLine,
+        ToggleFold,
+        Run,
+        ToggleView
+    ]
 );
 
-/// One row of the laid out text: a line, or the part of a long one that fits the width.
-struct Row {
+/// What opens over the text: search and replace, or a line to go to.
+enum Strip {
+    Find {
+        find: gpui::Entity<TextInput>,
+        /// `None` while only searching.
+        replace: Option<gpui::Entity<TextInput>>,
+        /// Only the lines with a match are shown.
+        filter: bool,
+        _events: Vec<gpui::Subscription>,
+    },
+    Go {
+        input: gpui::Entity<TextInput>,
+        _events: gpui::Subscription,
+    },
+}
+
+/// What is wrong in the text, and where.
+struct Problem {
     line: usize,
-    range: Range<usize>,
-    /// Where the row's line starts.
-    line_start: usize,
-    /// The line's last row.
-    last: bool,
+    message: String,
 }
 
-/// A row as painted: for finding what a click is on.
-struct Shown {
-    range: Range<usize>,
-    line_start: usize,
-    last: bool,
-    layout: ShapedLine,
-    /// How far into the line's layout the row starts.
-    x0: Pixels,
-}
+/// Another file to open: a link to it was followed.
+pub(crate) struct OpenFile(pub(crate) PathBuf);
 
+impl gpui::EventEmitter<OpenFile> for Editor {}
+
+/// When a file was written and its size: enough to know it changed.
+type Stamp = Option<(SystemTime, u64)>;
+
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent states of the view"
+)]
 pub(crate) struct Editor {
     pub(crate) path: PathBuf,
+    family: Family,
     focus: FocusHandle,
     buffer: Buffer,
     /// `None`: the file couldn't be opened and there is nothing to edit.
     format: Option<Format>,
+    /// Shown without editing: too big, or a program's output.
+    read_only: bool,
     /// The file's bytes as last read or written: what tells unsaved changes and outside ones.
     disk: Vec<u8>,
+    seen: Stamp,
     status: String,
     /// A minified file as it was laid out for reading: not a change until edited.
     clean: Option<String>,
+    /// [`Editor::dirty`] for a revision of the text.
+    dirty: Cell<Option<(u64, bool)>>,
     /// A save found the file changed by someone else; the next one overwrites it.
     overwrite: bool,
     /// The pending automatic save; a new edit replaces it.
     autosave: Option<gpui::Task<()>>,
-    /// Width of the line numbers' column, as painted last.
-    gutter: Pixels,
+    watch: Option<gpui::Task<()>>,
+    /// Where the caret was when last written down.
+    remembered: usize,
+
+    /// Markdown as it reads, a table as a grid; false: the file's text.
+    pretty: bool,
+    /// The file is a `.env`.
+    env: bool,
+    /// Its values are in sight.
+    secrets: bool,
+    /// Text drawn with its characters in columns, which a letter of uneven width would break.
+    aligned: bool,
+    /// A script whose accents the program that runs it would read wrong.
+    accents: bool,
+    words: usize,
+    /// Columns of one level of indentation.
+    unit: usize,
+    problem: Option<Problem>,
     /// `None` for plain text.
     highlight: Option<Highlighter>,
-    /// The search box while it is open.
-    find: Option<(Entity<TextInput>, gpui::Subscription)>,
-    scroll: Point<Pixels>,
-    /// The next frame scrolls to the caret.
+
+    layout: Layout,
+    sizes: Sizes,
+    /// Lines whose block is folded away, in order.
+    folds: Vec<usize>,
+    /// Where the text starts (from the left edge) and how wide it can get.
+    column: (Pixels, Pixels),
+    /// Width of the line numbers, and of everything left of the text.
+    numbers: f32,
+    gutter: Pixels,
+    scroll_x: f32,
+    scroll_y: f64,
+    /// The next frame scrolls to the caret, or to the end.
     follow: bool,
-    /// The rows painted last: the first one's index, then each with its layout.
-    shown: (usize, Vec<Shown>),
-    /// The text laid out in rows that fit the width (a long line wraps over several).
-    rows: Vec<Row>,
-    /// Characters that fit a row, as painted last.
-    cols: usize,
-    /// A Markdown file: shown as it reads, with the selection's text tools.
-    markdown: bool,
+    to_end: bool,
+    /// The log's end stays in sight as it grows.
+    tail: bool,
+    /// The rows painted last.
+    shown: Vec<Shown>,
+    bounds: Bounds<Pixels>,
+    /// How far from the left Up and Down keep to.
+    goal: Option<Pixels>,
+    /// The mouse is selecting.
+    dragging: bool,
+    /// The scroll bar is being dragged, held this far from its thumb's top.
+    bar: Option<f32>,
+    /// The user clicked or typed in the text: the caret's line shows its marks from then on.
+    used: bool,
     /// Where the selection's tools go, as painted last.
     tools_at: Option<Point<Pixels>>,
-    bounds: Bounds<Pixels>,
-    line_height: Pixels,
+
+    strip: Option<Strip>,
+    /// What is searched for.
+    needle: Option<String>,
+    /// The list of headings is open.
+    contents: bool,
+    grid: grid::Grid,
+    run: Option<run::Job>,
 }
 
-fn draft_path(file: &Path) -> Option<PathBuf> {
-    use std::hash::{DefaultHasher, Hash as _, Hasher as _};
-    let mut hash = DefaultHasher::new();
-    file.to_string_lossy().to_lowercase().hash(&mut hash);
-    // Tests leave the user's drafts alone.
+fn data_dir() -> Option<PathBuf> {
+    // Tests leave the user's files alone.
     let dir = if cfg!(test) {
         std::env::temp_dir().into_os_string()
     } else {
         std::env::var_os("LOCALAPPDATA")?
     };
+    Some(PathBuf::from(dir).join("Qxp"))
+}
+
+fn file_key(file: &Path) -> String {
+    use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+    let mut hash = DefaultHasher::new();
+    file.to_string_lossy().to_lowercase().hash(&mut hash);
+    format!("{:016x}", hash.finish())
+}
+
+fn draft_path(file: &Path) -> Option<PathBuf> {
     Some(
-        PathBuf::from(dir)
-            .join("Qxp")
+        data_dir()?
             .join("drafts")
-            .join(format!("{:016x}.txt", hash.finish())),
+            .join(format!("{}.txt", file_key(file))),
     )
 }
 
-fn read(path: &Path) -> Result<(Vec<u8>, String, Format), String> {
+/// Where the caret was left in the files edited lately, by [`file_key`].
+fn positions() -> Option<(PathBuf, serde_json::Map<String, serde_json::Value>)> {
+    let path = data_dir()?.join("positions.json");
+    let map = std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    Some((path, map))
+}
+
+fn stamp(path: &Path) -> Stamp {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+struct Content {
+    bytes: Vec<u8>,
+    text: String,
+    format: Format,
+    read_only: bool,
+}
+
+fn read(path: &Path) -> Result<Content, String> {
     let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
-    if !meta.is_file() || meta.len() > MAX_BYTES {
+    let big = meta.len() > MAX_SHOWN;
+    if !meta.is_file() || (big && Family::of(path) != Family::Log) {
         return Err(t!("qxp.editor.too_big").into_owned());
     }
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let bytes = if big {
+        read_end(path, meta.len() - MAX_SHOWN).map_err(|e| e.to_string())?
+    } else {
+        std::fs::read(path).map_err(|e| e.to_string())?
+    };
     let (text, format) =
         open_bytes(&bytes).ok_or_else(|| t!("qxp.editor.not_text").into_owned())?;
-    Ok((bytes, text, format))
+    Ok(Content {
+        text,
+        format,
+        read_only: bytes.len() as u64 > MAX_BYTES,
+        bytes,
+    })
+}
+
+/// The file from the first whole line after `from`.
+fn read_end(path: &Path, from: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    file.seek(SeekFrom::Start(from))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let cut = bytes.iter().position(|&b| b == b'\n').map_or(0, |i| i + 1);
+    bytes.drain(..cut);
+    Ok(bytes)
+}
+
+/// A drawing made of characters, or columns lined up with spaces.
+fn is_aligned(text: &str) -> bool {
+    let columns = |line: &&str| {
+        line.trim_start().contains("   ")
+            || line.contains(|c| matches!(c, '\u{2500}'..='\u{259f}'))
+            || line.trim_start().contains('\t')
+    };
+    text.lines().take(400).filter(columns).count() >= 2
 }
 
 impl Editor {
-    pub(crate) fn new(path: PathBuf, cx: &mut Context<Self>) -> Self {
-        let mut this = Self {
+    fn blank(path: PathBuf, family: Family, cx: &mut Context<Self>) -> Self {
+        Self {
             focus: cx.focus_handle(),
             buffer: Buffer::new(String::new()),
             format: None,
+            read_only: false,
             disk: Vec::new(),
+            seen: None,
             status: String::new(),
             clean: None,
+            dirty: Cell::new(None),
             overwrite: false,
             autosave: None,
-            gutter: px(0.),
+            watch: None,
+            remembered: 0,
+            pretty: matches!(family, Family::Markdown | Family::Table)
+                && !setting(cx, |s| s.qxp_raw),
+            env: is_env(&path),
+            secrets: false,
+            aligned: false,
+            accents: false,
+            words: 0,
+            unit: 4,
+            problem: None,
             highlight: None,
-            find: None,
-            scroll: Point::default(),
+            layout: Layout::default(),
+            sizes: Sizes::default(),
+            folds: Vec::new(),
+            column: (px(0.), px(0.)),
+            numbers: 0.,
+            gutter: px(0.),
+            scroll_x: 0.,
+            scroll_y: 0.,
             follow: false,
-            shown: (0, Vec::new()),
-            rows: Vec::new(),
-            cols: 80,
-            markdown: false,
-            tools_at: None,
+            to_end: false,
+            tail: false,
+            shown: Vec::new(),
             bounds: Bounds::default(),
-            line_height: px(20.),
+            goal: None,
+            dragging: false,
+            bar: None,
+            used: false,
+            tools_at: None,
+            strip: None,
+            needle: None,
+            contents: false,
+            grid: grid::Grid::default(),
+            run: None,
+            family,
             path,
-        };
+        }
+    }
+
+    pub(crate) fn new(path: PathBuf, cx: &mut Context<Self>) -> Self {
+        let family = Family::of(&path);
+        let mut this = Self::blank(path, family, cx);
+        this.seen = stamp(&this.path);
         match read(&this.path) {
-            Ok((bytes, mut text, format)) => {
-                this.disk = bytes;
-                this.format = Some(format);
+            Ok(content) => {
+                let mut text = content.text;
+                this.disk = content.bytes;
+                this.format = Some(content.format);
+                this.read_only = content.read_only;
                 if let Some(draft) =
                     draft_path(&this.path).and_then(|p| std::fs::read_to_string(p).ok())
                     && draft != text
+                    && !this.read_only
                 {
                     text = draft;
                     this.status = t!("qxp.editor.draft_restored").into_owned();
-                } else if this.is_json()
-                    && text.len() > 120
-                    && text.lines().count() <= 2
-                    && let Some(pretty) = pretty_json(&text)
-                {
-                    this.clean = Some(pretty.clone());
-                    text = pretty;
+                } else {
+                    text = this.for_reading(text);
                 }
-                this.markdown = ["md", "markdown"].iter().any(|e| {
-                    this.path
-                        .extension()
-                        .is_some_and(|x| x.eq_ignore_ascii_case(e))
-                });
-                this.highlight =
-                    syntax_for(&this.path, text.lines().next().unwrap_or("")).map(Highlighter::new);
+                if !this.read_only && this.family != Family::Log {
+                    this.highlight = syntax_for(&this.path, text.lines().next().unwrap_or(""))
+                        .map(Highlighter::new);
+                }
+                this.aligned = this.family == Family::Text
+                    && (has_extension(&this.path, &["nfo"]) || is_aligned(&text));
                 this.buffer = Buffer::new(text);
+                this.unit = this.buffer.detect_indent();
+                let left =
+                    positions().and_then(|(_, map)| map.get(&file_key(&this.path))?.as_u64());
+                if let Some(at) = left {
+                    this.buffer.move_to(at as usize, false);
+                    this.remembered = this.buffer.caret();
+                    this.follow = true;
+                } else if this.family == Family::Log {
+                    this.buffer.move_to(usize::MAX, false);
+                    this.follow = true;
+                }
+                this.read_text();
                 this.schedule_save(cx);
+                this.watch = Some(Self::watch(cx));
             }
             Err(err) => this.status = err,
         }
         this
+    }
+
+    /// An empty text that only a program writes in.
+    fn output(cx: &mut Context<Self>) -> Self {
+        let mut this = Self::blank(PathBuf::new(), Family::Log, cx);
+        this.format = Some(Format::UTF8);
+        this.read_only = true;
+        this
+    }
+
+    /// A minified JSON is laid out to read it; it stays as it was on disk.
+    fn for_reading(&mut self, text: String) -> String {
+        self.clean = None;
+        self.dirty.set(None);
+        if self.is_json()
+            && text.len() > 120
+            && text.lines().count() <= 2
+            && let Some(pretty) = pretty_json(&text)
+        {
+            self.clean = Some(pretty.clone());
+            return pretty;
+        }
+        text
+    }
+
+    /// Looks every second whether the file changed outside, and writes down where the caret is.
+    // shortcut: a log that grows is read whole again; read only what is new if it matters.
+    fn watch(cx: &mut Context<Self>) -> gpui::Task<()> {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let Ok((path, seen)) = this.update(cx, |e, _| {
+                    e.remember();
+                    (e.path.clone(), e.seen)
+                }) else {
+                    return;
+                };
+                let found = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let now = stamp(&path);
+                        (now.is_some() && now != seen).then(|| (now, read(&path)))
+                    })
+                    .await;
+                if let Some((now, content)) = found {
+                    let _ = this.update(cx, |e, cx| e.changed_outside(now, content, cx));
+                }
+            }
+        })
+    }
+
+    fn changed_outside(
+        &mut self,
+        now: Stamp,
+        content: Result<Content, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.seen = now;
+        // With changes of its own, saving finds out and asks.
+        if self.dirty() {
+            return;
+        }
+        let Ok(content) = content else { return };
+        if content.bytes == self.disk {
+            return;
+        }
+        self.disk = content.bytes;
+        self.format = Some(content.format);
+        self.read_only = content.read_only;
+        let text = self.for_reading(content.text);
+        self.buffer.reload(text);
+        self.invalidate();
+        self.to_end = self.tail;
+        cx.notify();
+    }
+
+    /// Writes down where the caret is, to open the file there the next time.
+    fn remember(&mut self) {
+        const MOST: usize = 500;
+        let at = self.buffer.caret();
+        if at == self.remembered || self.path.as_os_str().is_empty() {
+            return;
+        }
+        self.remembered = at;
+        let Some((path, mut map)) = positions() else {
+            return;
+        };
+        if map.len() >= MOST
+            && let Some(old) = map.keys().next().cloned()
+        {
+            map.remove(&old);
+        }
+        map.insert(file_key(&self.path), at.into());
+        let done = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&path, serde_json::Value::Object(map).to_string()));
+        if let Err(err) = done {
+            log::warn!("editor positions not written: {err}");
+        }
+    }
+
+    pub(crate) const fn editable(&self) -> bool {
+        self.format.is_some() && !self.read_only
     }
 
     /// With "save automatically", a second after the last edit.
@@ -187,9 +481,7 @@ impl Editor {
         self.autosave =
             (self.dirty() && setting(cx, |s| s.qxp_on_close) == QxpOnClose::Save).then(|| {
                 cx.spawn(async move |this, cx| {
-                    cx.background_executor()
-                        .timer(std::time::Duration::from_secs(1))
-                        .await;
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
                     // The editor may be gone: closing its tab saved it.
                     let _ = this.update(cx, Self::save_unasked);
                 })
@@ -213,6 +505,7 @@ impl Editor {
     pub(crate) fn discard(&mut self) {
         self.autosave = None;
         self.format = None;
+        self.dirty.set(None);
         if let Some(draft) = draft_path(&self.path)
             && let Err(err) = std::fs::remove_file(draft)
             && err.kind() != std::io::ErrorKind::NotFound
@@ -222,40 +515,33 @@ impl Editor {
     }
 
     pub(crate) fn dirty(&self) -> bool {
-        self.clean.as_deref() != Some(self.buffer.text())
+        let rev = self.buffer.rev();
+        if let Some((of, dirty)) = self.dirty.get()
+            && of == rev
+        {
+            return dirty;
+        }
+        let dirty = !self.read_only
+            && self.clean.as_deref() != Some(self.buffer.text())
             && self
                 .format
-                .is_some_and(|f| f.encode(self.buffer.text()) != self.disk)
+                .is_some_and(|f| f.encode(self.buffer.text()) != self.disk);
+        self.dirty.set(Some((rev, dirty)));
+        dirty
     }
 
     fn is_json(&self) -> bool {
-        self.path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("json"))
-    }
-
-    /// What the name's line says after the name: the encoding and what is going on.
-    pub(crate) fn note(&self) -> String {
-        let format = self.format.map_or("", |f| f.encoding.label());
-        let unsaved = self.dirty().then(|| t!("qxp.editor.unsaved").into_owned());
-        [Some(format.to_owned()), unsaved, Some(self.status.clone())]
-            .into_iter()
-            .flatten()
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join("  ·  ")
+        has_extension(&self.path, &["json", "geojson"])
     }
 
     /// After any edit: keeps the draft in step with the text.
     fn edited(&mut self, cx: &mut Context<Self>) {
         self.status.clear();
         self.follow = true;
-        if let Some(at) = self.buffer.take_changed()
-            && let Some(highlight) = &mut self.highlight
-        {
-            let head = &self.buffer.text().as_bytes()[..at.min(self.buffer.text().len())];
-            highlight.invalidate(head.split(|&b| b == b'\n').count() - 1);
-        }
+        self.used = true;
+        self.goal = None;
+        self.invalidate();
+        self.unfold_caret();
         if let Some(draft) = draft_path(&self.path) {
             let done = if self.dirty() {
                 draft
@@ -276,8 +562,38 @@ impl Editor {
         cx.notify();
     }
 
+    /// The text changed: the colors from there on are out of date, and the folded lines after it
+    /// moved.
+    fn invalidate(&mut self) {
+        let Some(at) = self.buffer.take_changed() else {
+            return;
+        };
+        let before = self.layout.lines.len();
+        let line = self.line_of(at);
+        if let Some(highlight) = &mut self.highlight {
+            highlight.invalidate(line);
+        }
+        let folds = std::mem::take(&mut self.folds);
+        self.read_text();
+        let moved = self.layout.lines.len().cast_signed() - before.cast_signed();
+        self.folds = folds
+            .into_iter()
+            .map(|f| {
+                if f > line {
+                    f.saturating_add_signed(moved)
+                } else {
+                    f
+                }
+            })
+            .filter(|&f| self.layout.ends.get(f).is_some_and(|&e| e > 0))
+            .collect();
+        self.grid.forget();
+    }
+
     pub(crate) fn save(&mut self, cx: &mut Context<Self>) {
-        let Some(format) = self.format else { return };
+        let Some(format) = self.format.filter(|_| !self.read_only) else {
+            return;
+        };
         let on_disk = std::fs::read(&self.path).ok();
         if on_disk.as_ref().is_some_and(|now| *now != self.disk) && !self.overwrite {
             self.overwrite = true;
@@ -289,9 +605,14 @@ impl Editor {
             match std::fs::write(&self.path, &bytes) {
                 Ok(()) => {
                     self.disk = bytes;
+                    self.seen = stamp(&self.path);
                     self.clean = None;
+                    self.dirty.set(None);
                     self.overwrite = false;
+                    let (follow, used) = (self.follow, self.used);
                     self.edited(cx);
+                    // Saving by itself doesn't move what is being read.
+                    (self.follow, self.used) = (follow, used);
                     self.status = t!("qxp.editor.saved").into_owned();
                 }
                 Err(err) => self.status = t!("qxp.editor.save_failed", error = err).into_owned(),
@@ -300,116 +621,174 @@ impl Editor {
         cx.notify();
     }
 
-    /// Lays the text out in rows of `self.cols` characters, wrapping at a space when there is one.
-    // shortcut: columns, so a wide (CJK) character counts as one; measure the text if it matters.
-    fn relayout(&mut self) {
+    /// What is only known from the text: how many words, whether a script reads right, errors.
+    fn find_problem(&mut self) -> Option<Problem> {
         let text = self.buffer.text();
-        let cols = self.cols.max(1);
-        let mut rows = Vec::new();
-        for (line, range) in self.buffer.lines().into_iter().enumerate() {
-            let first = range.start;
-            let (mut start, mut col, mut space) = (first, 0, None);
-            for (i, c) in text[range.clone()].char_indices() {
-                let at = first + i;
-                if col == cols {
-                    let cut = space.filter(|&p| p > start).unwrap_or(at);
-                    rows.push(Row {
-                        line,
-                        range: start..cut,
-                        line_start: first,
-                        last: false,
-                    });
-                    start = cut;
-                    col = text[cut..at].chars().count();
-                    space = None;
-                }
-                if c == ' ' {
-                    space = Some(at + 1);
-                }
-                col += 1;
-            }
-            rows.push(Row {
+        self.words = if self.family.prose() {
+            text.split_whitespace()
+                .filter(|w| w.contains(char::is_alphanumeric))
+                .count()
+        } else {
+            0
+        };
+        self.accents = self
+            .format
+            .is_some_and(|f| run::misreads(&self.path, text, f));
+        if self.family != Family::Data || self.read_only || text.trim().is_empty() {
+            return None;
+        }
+        let line_at = |at: usize| text[..at.min(text.len())].matches('\n').count();
+        if self.is_json() {
+            let err = serde_json::from_str::<serde::de::IgnoredAny>(text).err()?;
+            let line = err.line().saturating_sub(1);
+            let rest = text.lines().nth(line).unwrap_or_default();
+            // Comments: the programs that read such a file (VS Code's settings) take them.
+            let comment = rest
+                .get(err.column().saturating_sub(1)..)
+                .is_some_and(|r| r.starts_with('/'));
+            let message = err.to_string();
+            return (!comment).then(|| Problem {
                 line,
-                range: start..range.end,
-                line_start: first,
-                last: true,
+                message: message
+                    .split(" at line")
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned(),
             });
         }
-        self.rows = rows;
-    }
-
-    fn row_of(&self, at: usize) -> usize {
-        self.rows
-            .partition_point(|r| r.range.start <= at)
-            .saturating_sub(1)
-    }
-
-    /// Where the row's caret can be at most: its end, or before the break on a wrapped one.
-    fn row_end(&self, row: &Row) -> usize {
-        if row.last {
-            row.range.end
-        } else {
-            self.buffer.prev(row.range.end)
+        if has_extension(&self.path, &["toml"]) {
+            let err = toml::from_str::<toml::Table>(text).err()?;
+            return Some(Problem {
+                line: err.span().map_or(0, |s| line_at(s.start)),
+                message: err.message().to_owned(),
+            });
         }
-    }
-
-    /// The caret `rows` rows up (negative) or down, at about the same column.
-    fn vertical(&self, rows: isize) -> usize {
-        let caret = self.buffer.caret();
-        let here = &self.rows[self.row_of(caret)];
-        let column = self.buffer.text()[here.range.start..caret].chars().count();
-        let to = &self.rows[self
-            .row_of(caret)
-            .saturating_add_signed(rows)
-            .min(self.rows.len() - 1)];
-        let text = &self.buffer.text()[to.range.clone()];
-        let at = to.range.start
-            + text
-                .char_indices()
-                .nth(column)
-                .map_or(text.len(), |(i, _)| i);
-        at.min(self.row_end(to))
-    }
-
-    #[expect(clippy::too_many_lines, reason = "one short arm for each key")]
-    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let key = &event.keystroke;
-        let (ctrl, shift) = (key.modifiers.control, key.modifiers.shift);
-        // AltGr is Ctrl+Alt: it types characters.
-        if key.modifiers.alt || self.format.is_none() {
-            return;
+        if has_extension(&self.path, &["xml", "xsl", "xsd", "svg", "plist"]) {
+            let options = roxmltree::ParsingOptions {
+                allow_dtd: true,
+                ..roxmltree::ParsingOptions::default()
+            };
+            let err = roxmltree::Document::parse_with_options(text, options).err()?;
+            let message = err.to_string();
+            return Some(Problem {
+                line: (err.pos().row as usize).saturating_sub(1),
+                message: message.split(" at ").next().unwrap_or_default().to_owned(),
+            });
         }
-        self.relayout();
-        let (home, end) = {
-            let row = &self.rows[self.row_of(self.buffer.caret())];
-            (row.range.start, self.row_end(row))
+        // shortcut: the one mistake of YAML that can be told without reading it all; a real
+        // parser when one is worth its size.
+        if has_extension(&self.path, &["yaml", "yml"]) {
+            let line = text.lines().position(|l| {
+                l.trim_start_matches(' ').starts_with('\t') && !l.trim().is_empty()
+            })?;
+            return Some(Problem {
+                line,
+                message: t!("qxp.editor.yaml_tab").into_owned(),
+            });
+        }
+        None
+    }
+
+    /// The carets go to `to` (one for each, the main one's last).
+    fn go(&mut self, to: &[usize], extend: bool) {
+        self.buffer.move_all(to, extend);
+        self.follow = true;
+        self.used = true;
+        self.unfold_caret();
+    }
+
+    fn unfold_caret(&mut self) {
+        let line = self.line_of(self.buffer.caret());
+        let ends = &self.layout.ends;
+        self.folds
+            .retain(|&f| !(f < line && ends.get(f).is_some_and(|&e| line <= e)));
+    }
+
+    /// The caret of every selection taken somewhere else.
+    fn each_caret(&self, to: impl Fn(&Self, Range<usize>, usize) -> usize) -> Vec<usize> {
+        self.buffer
+            .selections()
+            .into_iter()
+            .map(|(range, caret)| to(self, range, caret))
+            .collect()
+    }
+
+    fn movement(
+        &mut self,
+        key: &str,
+        ctrl: bool,
+        shift: bool,
+        window: &Window,
+    ) -> Option<Vec<usize>> {
+        let page = ((self.bounds.size.height / px(self.sizes.row)) as isize - 1).max(1);
+        let rows = match key {
+            "up" => Some(-1),
+            "down" => Some(1),
+            "pageup" => Some(-page),
+            "pagedown" => Some(page),
+            _ => None,
         };
-        let b = &mut self.buffer;
-        let caret = b.caret();
-        let selection = b.selection();
-        let page = (self.bounds.size.height / self.line_height) as isize;
-        let mut edit = false;
-        let move_to = match key.key.as_str() {
-            "left" if ctrl => Some(b.word_left(caret)),
-            "right" if ctrl => Some(b.word_right(caret)),
-            "left" if !shift && !selection.is_empty() => Some(selection.start),
-            "right" if !shift && !selection.is_empty() => Some(selection.end),
-            "left" => Some(b.prev(caret)),
-            "right" => Some(b.next(caret)),
-            "home" if ctrl => Some(0),
-            "end" if ctrl => Some(b.text().len()),
-            "home" => Some(home),
-            "end" => Some(end),
-            "up" => Some(self.vertical(-1)),
-            "down" => Some(self.vertical(1)),
-            "pageup" if !ctrl => Some(self.vertical(-page)),
-            "pagedown" if !ctrl => Some(self.vertical(page)),
-            "backspace" | "delete" => {
-                let range = if key.key == "backspace" && !ctrl && b.between_pair() {
+        if let Some(rows) = rows {
+            return (!ctrl).then(|| self.vertical(rows, window));
+        }
+        let jump = !shift;
+        let to = match key {
+            "left" if ctrl => self.each_caret(|e, _, at| e.buffer.word_left(at)),
+            "right" if ctrl => self.each_caret(|e, _, at| e.buffer.word_right(at)),
+            "left" => self.each_caret(|e, range, at| {
+                if jump && !range.is_empty() {
+                    range.start
+                } else {
+                    e.buffer.prev(at)
+                }
+            }),
+            "right" => self.each_caret(|e, range, at| {
+                if jump && !range.is_empty() {
+                    range.end
+                } else {
+                    e.buffer.next(at)
+                }
+            }),
+            "home" if ctrl => vec![0; self.buffer.selections().len()],
+            "end" if ctrl => vec![usize::MAX; self.buffer.selections().len()],
+            "home" => self.each_caret(|e, _, at| {
+                let Some(row) = e.layout.rows.get(e.row_of(at)) else {
+                    return at;
+                };
+                let text = &e.buffer.text()[row.src.clone()];
+                let body = row.src.start + text.len() - text.trim_start().len();
+                // In code, first where the line's text starts.
+                if e.family.code() && row.first && at != body && body < row.src.end {
+                    body
+                } else {
+                    row.src.start
+                }
+            }),
+            "end" => self.each_caret(|e, _, at| {
+                e.layout
+                    .rows
+                    .get(e.row_of(at))
+                    .map_or(at, |row| e.row_end(row))
+            }),
+            _ => return None,
+        };
+        self.goal = None;
+        Some(to)
+    }
+
+    /// Backspace, Delete and Enter, as every caret. False: another key.
+    fn edit_key(&mut self, key: &str, ctrl: bool) -> bool {
+        let pairs = self.family.code();
+        let prose = self.family.prose();
+        let lists = self.family == Family::Markdown;
+        match key {
+            "backspace" | "delete" => self.buffer.each(|b| {
+                let (caret, selection) = (b.caret(), b.selection());
+                let range = if key == "backspace" && !ctrl && pairs && b.between_pair() {
                     caret - 1..caret + 1
                 } else if !selection.is_empty() {
                     selection
-                } else if key.key == "delete" {
+                } else if key == "delete" {
                     caret..if ctrl {
                         b.word_right(caret)
                     } else {
@@ -423,79 +802,115 @@ impl Editor {
                     })..caret
                 };
                 b.replace(range, "");
-                edit = true;
-                None
-            }
-            "enter" if !ctrl => {
-                b.new_line();
-                edit = true;
-                None
-            }
-            "a" if ctrl => {
-                b.select(0..b.text().len());
-                None
-            }
-            "c" | "x" if ctrl => {
-                if !selection.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(b.selected().to_owned()));
-                    if key.key == "x" {
-                        b.insert("");
-                        edit = true;
+            }),
+            "enter" if !ctrl => self.buffer.each(|b| {
+                if prose {
+                    b.new_line_prose(lists);
+                } else {
+                    b.new_line();
+                }
+            }),
+            _ => return false,
+        }
+        true
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        let (ctrl, shift) = (key.modifiers.control, key.modifiers.shift);
+        // AltGr is Ctrl+Alt: it types characters.
+        if key.modifiers.alt || self.format.is_none() {
+            return;
+        }
+        let name = key.key.as_str();
+        if self.grid_shown() && self.grid_key(name, ctrl, window, cx) {
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
+        self.relayout(window, cx);
+        let can = self.editable();
+        if let Some(to) = self.movement(name, ctrl, shift, window) {
+            self.go(&to, shift);
+        } else if can && self.edit_key(name, ctrl) {
+            self.edited(cx);
+        } else {
+            match name {
+                "a" if ctrl => {
+                    self.buffer.one_caret();
+                    self.buffer.select(0..self.buffer.text().len());
+                }
+                "c" | "x" if ctrl => {
+                    let parts: Vec<&str> = self
+                        .buffer
+                        .selections()
+                        .into_iter()
+                        .map(|(r, _)| &self.buffer.text()[r])
+                        .filter(|t| !t.is_empty())
+                        .collect();
+                    if !parts.is_empty() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(parts.join("\n")));
+                        if name == "x" && can {
+                            self.buffer.each(|b| b.insert(""));
+                            self.edited(cx);
+                        }
                     }
                 }
-                None
-            }
-            "v" if ctrl => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                    b.insert(&text.replace("\r\n", "\n"));
-                    edit = true;
+                "v" if ctrl => {
+                    let text = cx.read_from_clipboard().and_then(|c| c.text());
+                    if let Some(text) = text.filter(|_| can) {
+                        let text = text.replace("\r\n", "\n");
+                        self.buffer.each(|b| b.insert(&text));
+                        self.edited(cx);
+                    }
                 }
-                None
+                "z" | "y" if ctrl => self.undo(shift || name == "y", cx),
+                "s" if ctrl && !shift => self.save(cx),
+                "escape" if self.buffer.one_caret() => {}
+                "escape" if self.strip.is_some() => self.close_strip(window, cx),
+                // Typed characters arrive through the input handler; other shortcuts go on.
+                _ => return,
             }
-            "z" if ctrl => {
-                edit = b.undo(shift);
-                None
-            }
-            "y" if ctrl => {
-                edit = b.undo(true);
-                None
-            }
-            "s" if ctrl && !shift => {
-                self.save(cx);
-                None
-            }
-            // Typed characters arrive through the input handler; other shortcuts go on.
-            _ => return,
-        };
-        if let Some(to) = move_to {
-            self.buffer.move_to(to, shift);
-            self.follow = true;
-        }
-        if edit {
-            self.edited(cx);
         }
         window.prevent_default();
         cx.stop_propagation();
         cx.notify();
     }
 
-    fn indent(&mut self, _: &Indent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.format.is_none() {
-            return;
-        }
-        if self.buffer.selected().contains('\n') {
-            self.buffer.indent(false);
-        } else {
-            self.buffer.insert("\t");
-        }
-        self.edited(cx);
-    }
-
-    fn outdent(&mut self, _: &Outdent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.format.is_some() {
-            self.buffer.indent(true);
+    /// An edit by every caret, if the text can be edited.
+    fn change(&mut self, cx: &mut Context<Self>, edit: impl FnMut(&mut Buffer)) {
+        if self.editable() {
+            self.buffer.each(edit);
             self.edited(cx);
         }
+    }
+
+    fn indent(&mut self, _: &Indent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.grid_shown() {
+            self.grid_step(0, 1, window, cx);
+            return;
+        }
+        // In a Markdown list Tab makes the item a level deeper.
+        let item = self.family == Family::Markdown && {
+            let line =
+                &self.buffer.text()[self.layout.lines[self.line_of(self.buffer.caret())].clone()];
+            line.trim_start().starts_with(['-', '*', '+'])
+        };
+        self.change(cx, |b| {
+            if item || b.selected().contains('\n') {
+                b.indent(false);
+            } else {
+                b.insert_indent();
+            }
+        });
+    }
+
+    fn outdent(&mut self, _: &Outdent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.grid_shown() {
+            self.grid_step(0, -1, window, cx);
+            return;
+        }
+        self.change(cx, |b| b.indent(true));
     }
 
     fn comment(&mut self, _: &Comment, _: &mut Window, cx: &mut Context<Self>) {
@@ -503,98 +918,155 @@ impl Editor {
             .highlight
             .as_ref()
             .and_then(|h| line_comment(&h.syntax.name));
-        if let Some(token) = token.filter(|_| self.format.is_some()) {
-            self.buffer.toggle_comment(token);
+        if let Some(token) = token {
+            self.change(cx, |b| b.toggle_comment(token));
+        }
+    }
+
+    fn move_up(&mut self, _: &MoveUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.change_one(cx, |b| b.move_lines(true));
+    }
+
+    fn move_down(&mut self, _: &MoveDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.change_one(cx, |b| b.move_lines(false));
+    }
+
+    fn copy_up(&mut self, _: &CopyUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.change_one(cx, |b| b.duplicate_lines(true));
+    }
+
+    fn copy_down(&mut self, _: &CopyDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.change_one(cx, |b| b.duplicate_lines(false));
+    }
+
+    fn delete_line(&mut self, _: &DeleteLine, _: &mut Window, cx: &mut Context<Self>) {
+        self.change_one(cx, Buffer::delete_lines);
+    }
+
+    /// Whole lines: with several carets two of them may be on the same one.
+    fn change_one(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Buffer)) {
+        if self.editable() && !self.grid_shown() {
+            self.buffer.one_caret();
+            edit(&mut self.buffer);
             self.edited(cx);
         }
     }
 
-    fn open_find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
-        let selected = self.buffer.selected();
-        let selected = (!selected.contains('\n')).then(|| selected.to_owned());
-        let input = if let Some((input, _)) = &self.find {
-            input.clone()
-        } else {
-            let input = cx.new(|cx| TextInput::new(t!("qxp.editor.find").into_owned(), cx));
-            let events = cx.subscribe_in(&input, window, Self::on_find);
-            self.find = Some((input.clone(), events));
-            input
-        };
-        input.update(cx, |input, cx| {
-            if let Some(selected) = selected.filter(|s| !s.is_empty()) {
-                input.set_text(selected, cx);
-            }
-            input.select_all_text(cx);
-        });
-        window.focus(&input.focus_handle(cx), cx);
-        cx.notify();
-    }
-
-    fn on_find(
-        &mut self,
-        _: &Entity<TextInput>,
-        event: &InputEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match event {
-            // What is typed is looked for from where the last match starts.
-            InputEvent::Changed => self.search(self.buffer.selection().start, false, cx),
-            InputEvent::Confirm => self.search(self.buffer.selection().end, false, cx),
-            InputEvent::Cancel => {
-                self.find = None;
-                window.focus(&self.focus, cx);
-                cx.notify();
-            }
-        }
-    }
-
-    fn search(&mut self, from: usize, back: bool, cx: &mut Context<Self>) {
-        let Some((input, _)) = &self.find else { return };
-        if let Some(found) = self.buffer.find(input.read(cx).text(), from, back) {
-            self.buffer.select(found);
+    fn add_next(&mut self, _: &AddNext, _: &mut Window, cx: &mut Context<Self>) {
+        if self.editable() && !self.grid_shown() {
+            self.buffer.add_next();
             self.follow = true;
+            self.unfold_caret();
+            cx.notify();
+        }
+    }
+
+    fn caret_up(&mut self, _: &CaretUp, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_row_caret(-1, window, cx);
+    }
+
+    fn caret_down(&mut self, _: &CaretDown, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_row_caret(1, window, cx);
+    }
+
+    fn add_row_caret(&mut self, rows: isize, window: &Window, cx: &mut Context<Self>) {
+        if !self.editable() || self.grid_shown() {
+            return;
+        }
+        self.relayout(window, cx);
+        self.goal = None;
+        if let Some(&at) = self.vertical(rows, window).last() {
+            self.buffer.add_caret(at..at);
+            self.follow = true;
+            cx.notify();
+        }
+    }
+
+    fn toggle_fold(&mut self, _: &ToggleFold, _: &mut Window, cx: &mut Context<Self>) {
+        let here = self.line_of(self.buffer.caret());
+        // The block the caret is in, when its line opens none.
+        let head = (0..=here)
+            .rev()
+            .find(|&l| self.layout.ends.get(l).is_some_and(|&e| e >= here && e > 0));
+        if let Some(head) = head {
+            self.fold(head, cx);
+        }
+    }
+
+    fn fold(&mut self, line: usize, cx: &mut Context<Self>) {
+        match self.folds.binary_search(&line) {
+            Ok(i) => {
+                self.folds.remove(i);
+            }
+            Err(i) => {
+                let Some(&end) = self.layout.ends.get(line).filter(|&&e| e > 0) else {
+                    return;
+                };
+                self.folds.insert(i, line);
+                let caret = self.line_of(self.buffer.caret());
+                if (line + 1..=end).contains(&caret) {
+                    let at = self.layout.lines[line].end;
+                    self.buffer.one_caret();
+                    self.buffer.move_to(at, false);
+                }
+            }
         }
         cx.notify();
-    }
-
-    fn find_next(&mut self, _: &FindNext, _: &mut Window, cx: &mut Context<Self>) {
-        self.search(self.buffer.selection().end, false, cx);
-    }
-
-    fn find_previous(&mut self, _: &FindPrevious, _: &mut Window, cx: &mut Context<Self>) {
-        self.search(self.buffer.selection().start, true, cx);
     }
 
     fn undo(&mut self, redo: bool, cx: &mut Context<Self>) {
-        if self.buffer.undo(redo) {
+        if self.editable() && self.buffer.undo(redo) {
             self.edited(cx);
         }
     }
 
-    fn format_json(&mut self, cx: &mut Context<Self>) {
-        if let Some(pretty) = pretty_json(self.buffer.text())
-            && pretty != self.buffer.text()
-        {
+    /// All the text written another way, as one undo step.
+    fn rewrite(&mut self, new: Option<String>, cx: &mut Context<Self>) {
+        if let Some(new) = new.filter(|new| new != self.buffer.text() && self.editable()) {
+            self.buffer.one_caret();
             let all = 0..self.buffer.text().len();
-            self.buffer.replace(all, &pretty);
+            self.buffer.replace(all, &new);
             self.buffer.move_to(0, false);
             self.edited(cx);
         }
     }
 
+    fn format_json(&mut self, cx: &mut Context<Self>) {
+        self.rewrite(pretty_json(self.buffer.text()), cx);
+    }
+
+    fn compact_json(&mut self, cx: &mut Context<Self>) {
+        self.rewrite(compact_json(self.buffer.text()), cx);
+    }
+
     /// `mark` around the selection, or taken off when it is already there.
     fn wrap_selection(&mut self, mark: &str, cx: &mut Context<Self>) {
         let at = self.buffer.selection();
-        let text = self.buffer.selected().to_owned();
-        let new = if text.len() >= 2 * mark.len() && text.starts_with(mark) && text.ends_with(mark)
+        let text = self.buffer.text();
+        let around = text[..at.start].ends_with(mark) && text[at.end..].starts_with(mark);
+        let inner = &text[at.clone()];
+        let (range, new, from) = if around {
+            // The marks are out of sight, beside the selection.
+            let range = at.start - mark.len()..at.end + mark.len();
+            (range.clone(), inner.to_owned(), range.start)
+        } else if inner.len() >= 2 * mark.len() && inner.starts_with(mark) && inner.ends_with(mark)
         {
-            text[mark.len()..text.len() - mark.len()].to_owned()
+            let bare = inner[mark.len()..inner.len() - mark.len()].to_owned();
+            (at.clone(), bare, at.start)
         } else {
-            format!("{mark}{text}{mark}")
+            (
+                at.clone(),
+                format!("{mark}{inner}{mark}"),
+                at.start + mark.len(),
+            )
         };
-        self.buffer.replace(at.clone(), &new);
-        self.buffer.select(at.start..at.start + new.len());
+        let len = if from == range.start {
+            new.len()
+        } else {
+            new.len() - 2 * mark.len()
+        };
+        self.buffer.replace(range, &new);
+        self.buffer.select(from..from + len);
         self.edited(cx);
     }
 
@@ -608,7 +1080,8 @@ impl Editor {
         self.edited(cx);
     }
 
-    /// `prefix` at the start of each line the selection touches, or taken off when they all have it.
+    /// `prefix` at the start of each line the selection touches, or taken off when they all
+    /// have it.
     fn prefix_lines(&mut self, prefix: &str, cx: &mut Context<Self>) {
         let sel = self.buffer.selection();
         let lines: Vec<_> = self
@@ -640,500 +1113,163 @@ impl Editor {
         self.edited(cx);
     }
 
-    /// The tools over a selected text: bold, italic, code, heading, list and link.
-    fn render_selection_tools(at: Point<Pixels>, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let button = |id: &'static str,
-                      label: &'static str,
-                      look: fn(gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div>,
-                      run: fn(&mut Self, &mut Context<Self>)| {
-            look(div().id(id))
-                .w(px(30.))
-                .h(px(26.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(theme::r_4())
-                .cursor_pointer()
-                .hover(|s| s.bg(theme::wash_strong()))
-                .child(label)
-                // Pressed, not clicked: the editor keeps its selection and its focus.
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        run(this, cx);
-                    }),
-                )
+    /// Ticks or unticks the task whose mark is at `range`.
+    fn tick(&mut self, range: &Range<usize>, cx: &mut Context<Self>) {
+        let mark = &self.buffer.text()[range.clone()];
+        let Some(at) = mark.find('[').map(|i| range.start + i + 1) else {
+            return;
         };
-        div()
-            .absolute()
-            .left(at.x)
-            .top(at.y)
-            .h(px(TOOLS_H))
-            .px(theme::s_4())
-            .flex()
-            .items_center()
-            .gap(theme::s_2())
-            .rounded(theme::r_8())
-            .bg(theme::surface())
-            .border_1()
-            .border_color(theme::line())
-            .shadow(theme::elev_2())
-            .text_color(theme::text())
-            .child(button(
-                "qxp-b",
-                "B",
-                |d| d.font_weight(gpui::FontWeight::BOLD),
-                |e, cx| e.wrap_selection("**", cx),
-            ))
-            .child(button("qxp-i", "I", gpui::Styled::italic, |e, cx| {
-                e.wrap_selection("*", cx);
-            }))
-            .child(button("qxp-s", "S", gpui::Styled::line_through, |e, cx| {
-                e.wrap_selection("~~", cx);
-            }))
-            .child(button(
-                "qxp-c",
-                "</>",
-                |d| d.text_size(theme::fs_12()),
-                |e, cx| e.wrap_selection("`", cx),
-            ))
-            .child(button(
-                "qxp-h",
-                "H",
-                |d| d.font_weight(theme::FW_STRONG),
-                |e, cx| e.prefix_lines("## ", cx),
-            ))
-            .child(button(
-                "qxp-l",
-                "\u{2022}",
-                |d| d,
-                |e, cx| e.prefix_lines("- ", cx),
-            ))
-            .child(button("qxp-k", "\u{1f517}", |d| d, Self::link_selection))
-            .into_any_element()
+        let new = if mark.contains("[ ]") { "x" } else { " " };
+        let (caret, used) = (self.buffer.caret(), self.used);
+        self.buffer.one_caret();
+        self.buffer.replace(at..at + 1, new);
+        self.buffer.move_to(caret, false);
+        self.edited(cx);
+        (self.follow, self.used) = (false, used);
     }
 
-    /// One button of the bar, with its name as a tooltip.
-    fn tool(
-        id: &'static str,
-        icon: Icon,
-        label: String,
-        lit: bool,
-        cx: &mut Context<Self>,
-        run: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-    ) -> impl IntoElement {
-        IconButton::new(id, icon, label.clone())
-            .selected(lit)
-            .into_div()
-            .tooltip_below(label)
-            .on_click(cx.listener(move |this, _, window, cx| run(this, window, cx)))
-    }
-
-    /// The file's tools, at the end of the pane row where a folder has its own (the path bar,
-    /// with the file as its last piece, is the folder's: `Explorer::render_editor_path_row`).
-    pub(crate) fn render_tools(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let numbers = setting(cx, |s| s.qxp_line_numbers);
-        let search = self.find.as_ref().map(|(input, _)| {
-            div()
-                .w(theme::scaled_px(200.))
-                .child(field(input, window, cx))
-        });
-        let note = self.note();
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(theme::s_4())
-            .child(
-                div()
-                    .max_w(theme::scaled_px(180.))
-                    .truncate()
-                    .text_size(theme::fs_12())
-                    .text_color(theme::text_muted())
-                    .child(note),
-            )
-            .children(search)
-            .child(Self::tool(
-                "qxp-find",
-                Icon::Search,
-                t!("qxp.editor.find").into_owned(),
-                self.find.is_some(),
-                cx,
-                |this, window, cx| {
-                    if this.find.take().is_some() {
-                        window.focus(&this.focus, cx);
-                        cx.notify();
-                    } else {
-                        this.open_find(&Find, window, cx);
-                    }
-                },
-            ))
-            .child(Self::tool(
-                "qxp-save",
-                Icon::Check,
-                t!("qxp.unsaved.save").into_owned(),
-                false,
-                cx,
-                |this, _, cx| this.save(cx),
-            ))
-            .child(Self::tool(
-                "qxp-undo",
-                Icon::Undo,
-                t!("menu.undo").into_owned(),
-                false,
-                cx,
-                |this, _, cx| this.undo(false, cx),
-            ))
-            .child(Self::tool(
-                "qxp-redo",
-                Icon::Redo,
-                t!("qxp.editor.redo").into_owned(),
-                false,
-                cx,
-                |this, _, cx| this.undo(true, cx),
-            ))
-            .children(self.is_json().then(|| {
-                Self::tool(
-                    "qxp-format",
-                    Icon::Density,
-                    t!("qxp.editor.format").into_owned(),
-                    false,
-                    cx,
-                    |this, _, cx| this.format_json(cx),
-                )
-            }))
-            .child(Self::tool(
-                "qxp-numbers",
-                Icon::ViewList,
-                t!("qxp.settings.line_numbers").into_owned(),
-                numbers,
-                cx,
-                |_, _, cx| {
-                    crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
-                        s.update(|st| st.qxp_line_numbers = !st.qxp_line_numbers, cx);
-                    });
-                    cx.notify();
-                },
-            ))
-            .into_any_element()
-    }
-
-    fn offset_at(&self, position: Point<Pixels>) -> usize {
-        let (first, rows) = &self.shown;
-        let row = ((position.y - self.bounds.top() + self.scroll.y) / self.line_height).max(0.);
-        let row = (row as usize)
-            .saturating_sub(*first)
-            .min(rows.len().saturating_sub(1));
-        rows.get(row).map_or(0, |r| {
-            let x = position.x - self.bounds.left() - self.gutter - px(PAD) + r.x0;
-            let at = r.line_start + r.layout.closest_index_for_x(x);
-            let end = if r.last {
-                r.range.end
-            } else {
-                self.buffer.prev(r.range.end)
-            };
-            at.clamp(r.range.start, end)
-        })
+    /// Ctrl+click: the link there, if there is one.
+    fn follow_link(&mut self, at: usize, cx: &mut Context<Self>) -> bool {
+        let range = self.layout.lines[self.line_of(at)].clone();
+        let line = &self.buffer.text()[range.clone()];
+        let at = at - range.start;
+        let url = if self.family == Family::Markdown {
+            markdown::link_at(line, at).map(str::to_owned)
+        } else {
+            web_addresses(line)
+                .into_iter()
+                .find(|r| r.contains(&at))
+                .map(|r| line[r].to_owned())
+        };
+        let Some(url) = url else { return false };
+        let lower = url.to_ascii_lowercase();
+        if ["https://", "http://", "mailto:"]
+            .iter()
+            .any(|p| lower.starts_with(p))
+        {
+            crate::workspace::update_page::open_url(&url, cx);
+            return true;
+        }
+        // Another document beside this one; a note's link leaves its extension out.
+        let name = url.split('#').next().unwrap_or(&url).replace("%20", " ");
+        let file = self
+            .path
+            .parent()
+            .map(|dir| [dir.join(&name), dir.join(format!("{name}.md"))])
+            .into_iter()
+            .flatten()
+            .find(|p| p.is_file() && super::can_edit(p));
+        if let Some(file) = file {
+            cx.emit(OpenFile(file));
+        }
+        true
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        let at = self.offset_at(event.position);
-        if event.click_count == 2 {
-            let start = self.buffer.word_left(self.buffer.next(at));
-            self.buffer.select(start..self.buffer.word_right(start));
-        } else {
-            self.buffer.move_to(at, event.modifiers.shift);
-        }
         cx.notify();
+        if self.grid_shown() {
+            self.grid_press(event, window, cx);
+            return;
+        }
+        if event.position.x > self.bounds.right() - px(BAR_W)
+            && let Some((top, length)) = self.thumb()
+        {
+            let y = f32::from(event.position.y - self.bounds.top());
+            let held = if (top..top + length).contains(&y) {
+                y - top
+            } else {
+                length / 2.
+            };
+            self.bar = Some(held);
+            self.scroll_to_thumb(y - held);
+            return;
+        }
+        if let Some(line) = self.fold_at(event.position) {
+            self.fold(line, cx);
+            return;
+        }
+        match self.act_at(event.position) {
+            Some((Act::Check, range)) if self.editable() => {
+                self.tick(&range, cx);
+                return;
+            }
+            Some((Act::Unfold, range)) => {
+                self.fold(self.line_of(range.start), cx);
+                return;
+            }
+            _ => {}
+        }
+        let at = self.offset_at(event.position);
+        if event.modifiers.control && self.follow_link(at, cx) {
+            return;
+        }
+        self.used = true;
+        self.dragging = true;
+        self.goal = None;
+        if event.modifiers.alt && self.editable() {
+            self.buffer.add_caret(at..at);
+            return;
+        }
+        self.buffer.one_caret();
+        match event.click_count {
+            1 => self.buffer.move_to(at, event.modifiers.shift),
+            2 => {
+                let word = self.buffer.word_around(at);
+                self.buffer.select(word);
+            }
+            _ => {
+                let line = self.layout.lines[self.line_of(at)].clone();
+                let end = (line.end + 1).min(self.buffer.text().len());
+                self.buffer.select(line.start..end);
+            }
+        }
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if event.pressed_button == Some(MouseButton::Left) {
+        if event.pressed_button != Some(MouseButton::Left) {
+            if self.dragging || self.bar.is_some() {
+                self.released(cx);
+            }
+            return;
+        }
+        if let Some(held) = self.bar {
+            self.scroll_to_thumb(f32::from(event.position.y - self.bounds.top()) - held);
+            cx.notify();
+        } else if self.dragging {
             self.buffer.move_to(self.offset_at(event.position), true);
             self.follow = true;
             cx.notify();
         }
     }
 
-    fn wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let delta = event.delta.pixel_delta(self.line_height);
-        let height = self.line_height * self.rows.len() as f32;
-        self.scroll.y = (self.scroll.y - delta.y)
-            .min(height - self.line_height)
-            .max(px(0.));
+    fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.released(cx);
+    }
+
+    fn released(&mut self, cx: &mut Context<Self>) {
+        self.dragging = false;
+        self.bar = None;
         cx.notify();
     }
 
-    /// Lays out and paints the rows on screen, the selection and the caret.
-    #[expect(clippy::too_many_lines, reason = "one pass over the visible rows")]
-    fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        window.handle_input(
-            &self.focus,
-            ElementInputHandler::new(bounds, cx.entity()),
-            cx,
-        );
-        let style = window.text_style();
-        let scale = match setting(cx, |s| s.qxp_text_size) {
-            QxpTextSize::Small => 0.85,
-            QxpTextSize::Medium => 1.,
-            QxpTextSize::Large => 1.25,
-        };
-        let font_size = style.font_size.to_pixels(window.rem_size()) * scale;
-        let height = window.line_height() * scale;
-        self.bounds = bounds;
-        self.line_height = height;
-        let shape_text = |text: String, window: &mut Window| {
-            let run = TextRun {
-                len: text.len(),
-                font: style.font(),
-                color: theme::text_muted().into(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            window
-                .text_system()
-                .shape_line(text.into(), font_size, &[run], None)
-        };
-        let number = |n: usize, window: &mut Window| shape_text(n.to_string(), window);
-        self.gutter = if setting(cx, |s| s.qxp_line_numbers) {
-            number(self.buffer.lines().len(), window).width + px(PAD)
+    fn wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let delta = event.delta.pixel_delta(px(self.sizes.row));
+        let (x, y) = if event.modifiers.shift && delta.x == px(0.) {
+            (delta.y, px(0.))
         } else {
-            px(0.)
+            (delta.x, delta.y)
         };
-        let gutter = self.gutter;
-        // Monospace: the width of a character gives the columns that fit.
-        let sample = "Esto es un párrafo muy largo escrito en una sola línea mWi0.";
-        let cell = (shape_text(sample.to_owned(), window).width / sample.chars().count() as f32)
-            .max(px(1.));
-        let room = bounds.size.width - gutter - px(PAD * 2.);
-        self.cols = ((room / cell) as usize).max(8);
-        self.relayout();
-        self.scroll.x = px(0.);
-        let all = self.buffer.lines();
-        let markdown = self.markdown;
-        let mut highlight = self.highlight.take();
-        let mut shape = |row: usize, window: &mut Window| {
-            let range = all[row].clone();
-            let spans = highlight
-                .as_mut()
-                .filter(|_| !markdown)
-                .map_or(&[][..], |h| h.spans(self.buffer.text(), &all, row));
-            let text = self.buffer.text()[range].replace(['\t', '\r'], " ");
-            if markdown {
-                let runs: Vec<TextRun> = markdown::looks(&text)
-                    .into_iter()
-                    .map(|(span, look)| TextRun {
-                        len: span.len(),
-                        font: gpui::Font {
-                            weight: if look.bold {
-                                gpui::FontWeight::BOLD
-                            } else {
-                                gpui::FontWeight::NORMAL
-                            },
-                            style: if look.italic {
-                                gpui::FontStyle::Italic
-                            } else {
-                                gpui::FontStyle::Normal
-                            },
-                            ..style.font()
-                        },
-                        color: if look.dim {
-                            theme::text_subtle().into()
-                        } else if look.heading {
-                            theme::signal().into()
-                        } else if look.code {
-                            Kind::Str.color()
-                        } else {
-                            style.color
-                        },
-                        background_color: look.code.then(|| theme::wash().into()),
-                        underline: None,
-                        strikethrough: None,
-                    })
-                    .collect();
-                return window
-                    .text_system()
-                    .shape_line(text.into(), font_size, &runs, None);
-            }
-            let run = |len: usize, color: gpui::Hsla| TextRun {
-                len,
-                font: style.font(),
-                color,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let mut runs = Vec::new();
-            let mut at = 0;
-            for (span, kind) in spans {
-                if span.start > at {
-                    runs.push(run(span.start - at, style.color));
-                }
-                runs.push(run(span.len(), kind.color()));
-                at = span.end;
-            }
-            if text.len() > at || runs.is_empty() {
-                runs.push(run(text.len() - at, style.color));
-            }
-            window
-                .text_system()
-                .shape_line(text.into(), font_size, &runs, None)
-        };
-        let rows = std::mem::take(&mut self.rows);
-        let caret = self.buffer.caret();
-        let caret_row = rows
-            .partition_point(|r| r.range.start <= caret)
-            .saturating_sub(1);
-        if self.follow {
-            let top = height * caret_row as f32;
-            self.scroll.y = self
-                .scroll
-                .y
-                .min(top)
-                .max(top + height - bounds.size.height)
-                .max(px(0.));
-            self.follow = false;
+        if self.grid_shown() {
+            self.grid_scroll(x, y);
+        } else {
+            self.scroll_by(x, y);
         }
-        let first = ((self.scroll.y / height) as usize).min(rows.len() - 1);
-        let last = (first + (bounds.size.height / height) as usize + 2).min(rows.len());
-        let selection = self.buffer.selection();
-        let focused = self.focus.is_focused(window);
-        let bracket = self.buffer.matching_bracket();
-        let mut shown = Vec::with_capacity(last - first);
-        let mut layout: Option<(usize, ShapedLine)> = None;
-        for (i, row) in rows[first..last].iter().enumerate() {
-            let line = match &layout {
-                Some((n, line)) if *n == row.line => line.clone(),
-                _ => {
-                    let line = shape(row.line, window);
-                    layout = Some((row.line, line.clone()));
-                    line
-                }
-            };
-            let range = &row.range;
-            let x0 = line.x_for_index(range.start - row.line_start);
-            let at_x = |at: usize| line.x_for_index(at - row.line_start) - x0;
-            let origin = point(
-                bounds.left() + gutter + px(PAD),
-                bounds.top() + height * (first + i) as f32 - self.scroll.y,
-            );
-            let start = selection.start.clamp(range.start, range.end);
-            let end = selection.end.clamp(range.start, range.end);
-            let past_end = row.last && selection.start <= range.end && selection.end > range.end;
-            for at in bracket.into_iter().flat_map(|(a, b)| [a, b]) {
-                if (range.start..range.end).contains(&at) {
-                    let (from, to) = (at_x(at), at_x(at + 1));
-                    window.paint_quad(fill(
-                        Bounds::new(origin + point(from, px(0.)), size(to - from, height)),
-                        theme::wash_strong(),
-                    ));
-                }
-            }
-            if start < end || past_end {
-                let from = at_x(start);
-                let to = at_x(end) + if past_end { px(6.) } else { px(0.) };
-                window.paint_quad(fill(
-                    Bounds::new(origin + point(from, px(0.)), size(to - from, height)),
-                    theme::selection(),
-                ));
-            }
-            // The whole line is painted, shifted to this row's part and cut to the row's end.
-            let mask = gpui::ContentMask {
-                bounds: Bounds::new(origin, size(at_x(range.end), height)),
-            };
-            window.with_content_mask(Some(mask), |window| {
-                if let Err(err) = line.paint(
-                    origin - point(x0, px(0.)),
-                    height,
-                    gpui::TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                ) {
-                    log::warn!("editor line: {err}");
-                }
-            });
-            if focused && caret_row == first + i {
-                window.paint_quad(fill(
-                    Bounds::new(origin + point(at_x(caret), px(0.)), size(px(1.5), height)),
-                    theme::text(),
-                ));
-            }
-            shown.push(Shown {
-                range: range.clone(),
-                line_start: row.line_start,
-                last: row.last,
-                layout: line.clone(),
-                x0,
-            });
+        // Scrolled back by hand: the log's end is let go, and taken again at the bottom.
+        if self.family == Family::Log && y > px(0.) {
+            self.tail = false;
         }
-        drop(shape);
-        self.highlight = highlight;
-        // Over the text, which the row's edge may leave under it.
-        if gutter > px(0.) {
-            window.paint_quad(fill(
-                Bounds::new(
-                    bounds.origin,
-                    size(gutter + px(PAD / 2.), bounds.size.height),
-                ),
-                theme::paper(),
-            ));
-            for (i, row) in rows[first..last].iter().enumerate() {
-                if row.range.start != row.line_start {
-                    continue;
-                }
-                let n = number(row.line + 1, window);
-                let origin = point(
-                    bounds.left() + gutter - n.width,
-                    bounds.top() + height * (first + i) as f32 - self.scroll.y,
-                );
-                if let Err(err) = n.paint(origin, height, gpui::TextAlign::Left, None, window, cx) {
-                    log::warn!("editor line number: {err}");
-                }
-            }
-        }
-        // The selection's tools, under its last row (over its first when there is no room below).
-        let tools_at = (self.markdown && !selection.is_empty())
-            .then(|| {
-                let row = |at: usize| rows.partition_point(|r| r.range.start <= at) - 1;
-                let y = |r: usize| height * r as f32 - self.scroll.y;
-                // A selection ending on a line's start does not reach into that line.
-                let (from, to) = (row(selection.start), row(selection.end - 1));
-                let below = y(to + 1);
-                let above = y(from) - px(TOOLS_H);
-                let y = if below >= px(0.) && below + px(TOOLS_H) <= bounds.size.height {
-                    below
-                } else if above >= px(0.) && above < bounds.size.height {
-                    above
-                } else {
-                    return None;
-                };
-                let x = from
-                    .checked_sub(first)
-                    .and_then(|i| shown.get(i))
-                    .map_or(px(0.), |s| {
-                        s.layout.x_for_index(selection.start - s.line_start) - s.x0
-                    });
-                let left = gutter + px(PAD);
-                Some(point(
-                    (left + x).min(bounds.size.width - px(TOOLS_W)).max(left),
-                    y,
-                ))
-            })
-            .flatten();
-        if self.tools_at != tools_at {
-            self.tools_at = tools_at;
-            window.on_next_frame(|window, _| window.refresh());
-        }
-        self.rows = rows;
-        self.shown = (first, shown);
+        cx.notify();
     }
 
     fn byte_at(&self, at: usize) -> usize {
@@ -1150,6 +1286,12 @@ impl Editor {
     fn to_utf16(&self, range: Range<usize>) -> Range<usize> {
         let units = |to: usize| self.buffer.text()[..to].encode_utf16().count();
         units(range.start)..units(range.end)
+    }
+}
+
+impl Drop for Editor {
+    fn drop(&mut self) {
+        self.remember();
     }
 }
 
@@ -1189,18 +1331,27 @@ impl EntityInputHandler for Editor {
         &mut self,
         range: Option<Range<usize>>,
         text: &str,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.format.is_none() {
+        if !self.editable() {
             return;
         }
-        if range.is_some() || self.highlight.is_none() || !self.buffer.type_pair(text) {
-            let range = range.map_or_else(
-                || self.buffer.selection(),
-                |r| self.byte_at(r.start)..self.byte_at(r.end),
-            );
+        if self.grid_shown() {
+            self.edit_cell(Some(text), window, cx);
+            return;
+        }
+        if let Some(range) = range {
+            let range = self.byte_at(range.start)..self.byte_at(range.end);
+            self.buffer.one_caret();
             self.buffer.replace(range, text);
+        } else {
+            let pairs = self.family.code();
+            self.buffer.each(|b| {
+                if !(pairs && b.type_pair(text)) {
+                    b.insert(text);
+                }
+            });
         }
         self.edited(cx);
     }
@@ -1239,52 +1390,5 @@ impl EntityInputHandler for Editor {
 impl Focusable for Editor {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
-    }
-}
-
-impl Render for Editor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let this: Entity<Self> = cx.entity();
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .text_color(theme::text())
-            .child(
-                div()
-                    .id("qxp-editor")
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .cursor_text()
-                    .font_family(theme::mono_font())
-                    .key_context("QxpEditor")
-                    .track_focus(&self.focus)
-                    .on_action(cx.listener(Self::indent))
-                    .on_action(cx.listener(Self::outdent))
-                    .on_action(cx.listener(Self::comment))
-                    .on_action(cx.listener(Self::open_find))
-                    .on_action(cx.listener(Self::find_next))
-                    .on_action(cx.listener(Self::find_previous))
-                    .on_key_down(cx.listener(Self::key))
-                    .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
-                    .on_mouse_move(cx.listener(Self::mouse_move))
-                    .on_scroll(cx.listener(Self::wheel))
-                    .child(
-                        canvas(
-                            |_, _, _| (),
-                            move |bounds, (), window, cx| {
-                                this.update(cx, |editor, cx| editor.paint(bounds, window, cx));
-                            },
-                        )
-                        .size_full(),
-                    )
-                    .children(
-                        self.tools_at
-                            .filter(|_| self.markdown && !self.buffer.selection().is_empty())
-                            .map(|at| Self::render_selection_tools(at, cx)),
-                    ),
-            )
     }
 }

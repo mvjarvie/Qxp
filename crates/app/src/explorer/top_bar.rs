@@ -46,7 +46,7 @@ use super::{Explorer, ExplorerEvent, FocusFilter, GoUp};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::chrome::ChromeExt as _;
-use crate::theme;
+use crate::theme::{self, UiFont as _};
 use crate::workspace::TooltipBelowExt as _;
 
 /// Set while this Arke runs as administrator beside a desktop that doesn't (#955). It never
@@ -797,18 +797,30 @@ impl Explorer {
     ) -> AnyElement {
         self.path_bar.file = Some(file);
         self.path_bar.home = None;
+        let compact_top = crate::qxp::bar::compact_in(cx);
         let path = self.render_path_slot(false, false, window, cx);
         let overlays = self.render_path_overlays(window, cx);
         div()
             .id("editor-path-row")
+            .relative()
+            // As in a folder's bar, which is inside the pane's own letter and size.
+            .ui_font()
+            .text_size(theme::fs_14())
             .a11y(gpui::Role::Toolbar, t!("a11y.toolbar"))
             .flex()
             .flex_none()
             .items_center()
             .gap(theme::s_4())
-            .h(theme::h_ctx())
+            .h(if compact_top {
+                theme::h_bar()
+            } else {
+                theme::h_ctx()
+            })
             .pl(theme::s_8())
             .pr(theme::s_12())
+            .when(compact_top, |d| {
+                d.children(Self::title_drag_bands(theme::h_ctl() * 4., cx))
+            })
             .child(back)
             .child(div().flex().flex_1().min_w(path_min()).h_full().child(path))
             .child(tools)

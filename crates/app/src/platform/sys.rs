@@ -343,6 +343,22 @@ pub(crate) use super::windows::redirection_guard::{
     restart_outside_setup, restart_unguarded,
 };
 
+// Qxp: a script run from the editor, with its output there
+#[cfg(windows)]
+pub(crate) use super::windows::scripts::{decode_console, run_script, stop_script};
+#[cfg(not(windows))]
+pub(crate) fn run_script(_: &std::path::Path) -> std::io::Result<std::process::Child> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+#[cfg(not(windows))]
+pub(crate) fn stop_script(_: u32) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+#[cfg(not(windows))]
+pub(crate) fn decode_console(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
 // Arke's processes: priority and memory while waiting in the background, and starting helpers
 #[cfg(not(windows))]
 pub(crate) use super::port::sys::{
