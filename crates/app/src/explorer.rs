@@ -724,6 +724,11 @@ pub(crate) enum ExplorerEvent {
         path: PathBuf,
         activate: bool,
     },
+    /// Go from the document shown over the pane (Qxp) to `path`, maybe the folder it is in, or
+    /// back to where it was opened.
+    LeaveFile {
+        path: PathBuf,
+    },
     /// A document was opened: it goes to the editor.
     EditFile {
         path: PathBuf,

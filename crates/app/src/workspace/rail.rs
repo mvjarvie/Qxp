@@ -784,8 +784,26 @@ impl Sidebar {
                     div().w_full().flex_initial().min_h(buttons_h(2.)),
                 ))
             })
-            .child(div().flex_1().min_h(theme::s_8()))
+            .child(self.rail_empty())
             .child(self.rail_settings(settings_open, cx))
+    }
+
+    /// The room under the buttons. Nothing to click here: resting anywhere on it opens the
+    /// sidebar, as at the edge (Qxp).
+    fn rail_empty(&self) -> impl IntoElement + use<> {
+        div()
+            .id("rail-empty")
+            .debug_selector(|| "rail-empty".to_owned())
+            .w_full()
+            .flex_1()
+            .min_h(theme::s_8())
+            .on_mouse_move(self.on_window(|this, e: &MouseMoveEvent, _, cx| {
+                if e.pressed_button.is_none() && !this.sidebar.read(cx).peek.open {
+                    // Or the column under it cancels the rest.
+                    cx.stop_propagation();
+                    this.rail_hovered(true, cx);
+                }
+            }))
     }
 
     /// The buttons of `sections`, in their order: Home where it was moved among them, the
@@ -1349,6 +1367,15 @@ impl Sidebar {
                     if !this.tabs.get(ix).is_some_and(|t| t.pinned) {
                         this.close_tab(ix, window, cx);
                     }
+                }),
+            )
+            // The tab's own menu, not the column's.
+            .on_mouse_down(
+                MouseButton::Right,
+                self.on_window(move |this, e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    let items = this.tab_menu(ix, cx);
+                    this.open_sidebar_menu(e.position, items, cx);
                 }),
             )
             .into_any_element()

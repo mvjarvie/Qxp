@@ -367,3 +367,55 @@ fn the_wheel_zooms_a_picture_and_its_crop_is_applied(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(image::image_dimensions(&file).unwrap(), (100, 100));
 }
+
+/// A folder picked over a file leaves the file: its own folder is where the file was opened from,
+/// another one takes its tab. What was typed is asked about first.
+#[gpui::test]
+fn picking_a_folder_over_a_file_goes_there(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("nota.txt");
+    std::fs::write(&file, "uno").unwrap();
+    let fs = FakeFs::new();
+    fs.insert_many(dir.path(), 0);
+    fs.add_file(dir.path(), "nota.txt", 3);
+    let start = dir.path().to_str().unwrap().to_owned();
+    let parent = dir.path().parent().unwrap().to_path_buf();
+    fs.insert_many(&parent, 0);
+    let (ws, cx) = setup_workspace(cx, fs, &start);
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "folder", loaded(&start));
+    cx.update(|_, cx| cx.set_global(crate::qxp::OpenDocuments));
+    let pick = |cx: &mut VisualTestContext, path: &Path| {
+        let over = ws.update(cx, |ws, _| ws.active_view().clone());
+        over.update(cx, |v, cx| {
+            v.navigate(path.to_path_buf(), NavKind::New, cx);
+        });
+        cx.run_until_parked();
+    };
+    let state = |cx: &mut VisualTestContext| {
+        ws.update(cx, |ws, _| (ws.editor_open(), ws.tab_views().count()))
+    };
+
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert_eq!(state(cx), (true, 2));
+    pick(cx, dir.path());
+    assert_eq!(state(cx), (false, 1), "back where it was opened");
+
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.simulate_input("x");
+    pick(cx, &parent);
+    assert_eq!(state(cx), (true, 2), "asks first");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "xuno");
+    assert_eq!(state(cx), (false, 2));
+    let there = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(
+        cx,
+        &there,
+        "the other folder",
+        loaded(parent.to_str().unwrap()),
+    );
+}

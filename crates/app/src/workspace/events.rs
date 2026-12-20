@@ -186,6 +186,7 @@ impl Workspace {
             ExplorerEvent::OpenInNewTab { path, activate } => {
                 self.open_child_tab(tab_ix, path.clone(), *activate, window, cx);
             }
+            ExplorerEvent::LeaveFile { path } => self.navigate_active(path.clone(), window, cx),
             ExplorerEvent::EditFile { path } => self.edit_file(path.clone(), window, cx),
             ExplorerEvent::EditPacked { packed, over } => {
                 self.edit_packed(packed.clone(), *over, window, cx);

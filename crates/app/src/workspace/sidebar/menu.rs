@@ -1531,7 +1531,11 @@ impl Workspace {
         clippy::too_many_lines,
         reason = "a tab's menu rows in order, each with when it shows"
     )]
-    pub(super) fn tab_menu(&self, ix: usize, cx: &App) -> Vec<(SharedString, SidebarAction)> {
+    pub(in crate::workspace) fn tab_menu(
+        &self,
+        ix: usize,
+        cx: &App,
+    ) -> Vec<(SharedString, SidebarAction)> {
         let pinned = self.tabs.get(ix).is_some_and(|t| t.pinned);
         let split = self.tabs.get(ix).is_some_and(Tab::is_split);
         // The tab's folder can go in the sidebar's favorites (the same as a folder's own menu:

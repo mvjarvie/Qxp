@@ -53,6 +53,14 @@ impl Editor {
         } else {
             String::new()
         };
+        if self.read_only {
+            // Why nothing can be typed, before what a narrow bar cuts.
+            return [state, self.status.clone()]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join("  ·  ");
+        }
         [format, &place, &state, &self.status]
             .into_iter()
             .filter(|part| !part.is_empty())

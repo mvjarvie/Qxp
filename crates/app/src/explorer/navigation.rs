@@ -107,6 +107,11 @@ impl Explorer {
         // Remote URLs and places in archives in one spelling (`Path::join` adds backslashes), so
         // history and the sidebar compare them right.
         let path = arke_core::site::canonical(path);
+        // The document over the folder closes first, as its settings say.
+        if kind == NavKind::New && select.is_empty() && self.path_bar.file.is_some() {
+            cx.emit(ExplorerEvent::LeaveFile { path });
+            return;
+        }
         // A pinned tab keeps its folder (QTTabBar's locked tabs): somewhere else opens beside it.
         if kind != NavKind::Refresh && self.locked_elsewhere(&path) {
             cx.emit(ExplorerEvent::LockedNav { path, select });
@@ -558,7 +563,11 @@ impl Explorer {
 
     /// State for the sidebar nav buttons: (can go back, can go forward, can refresh).
     pub(crate) const fn nav_state(&self) -> (bool, bool, bool) {
-        (self.can_go(true), self.can_go(false), self.model.is_some())
+        (
+            self.path_bar.file.is_some() || self.can_go(true),
+            self.can_go(false),
+            self.model.is_some(),
+        )
     }
 
     /// Whether this pane's own history can go back (or forward). Never in a pinned tab: its
@@ -572,7 +581,19 @@ impl Explorer {
             }
     }
 
+    /// The document that was over this pane is closed (Qxp).
+    pub(crate) fn file_left(&mut self) {
+        self.path_bar.file = None;
+    }
+
     pub(crate) fn go_back(&mut self, _: &GoBack, _: &mut Window, cx: &mut Context<Self>) {
+        // From a document to its folder.
+        if self.path_bar.file.is_some()
+            && let Some(path) = self.display_path().map(Path::to_path_buf)
+        {
+            cx.emit(ExplorerEvent::LeaveFile { path });
+            return;
+        }
         if !self.locked {
             self.step_history(NavKind::Back, cx);
         }

@@ -81,13 +81,17 @@ impl Explorer {
     /// Unpacks `path` to edit it here; what is saved goes back into the archive. `over`: the pane
     /// whose picture it takes the place of.
     pub(crate) fn edit_packed(&self, path: PathBuf, over: Option<gpui::EntityId>, cx: &mut App) {
-        let fixed = self.fixed_archive(&path).map(|reason| reason.to_string());
+        let fs = Arc::clone(&self.services.fs);
         let tx = self.events_tx.clone();
         self.with_copies(
             vec![path.clone()],
             false,
             move |_, copies| {
                 let copy = copies.first().ok_or(ShellError::NotInArchive)?;
+                let place = ArchivePath::from_path(&path).ok_or(ShellError::NotInArchive)?;
+                let fixed = super::facts::fixed_by_path(&path)
+                    .or_else(|| fs.archive_facts(&place.parent()).ok()?.fixed)
+                    .map(|reason| reason.to_string());
                 let packed = crate::qxp::packed::Packed::prepare(&path, copy, fixed)?;
                 let _ = tx.send(AppEvent::EditPacked { packed, over });
                 Ok(None)

@@ -954,6 +954,9 @@ impl Workspace {
             self.open_child_tab(self.active, path, true, window, cx);
             return;
         }
+        if !self.leave_file(&path, window, cx) {
+            return;
+        }
         // A page over the tab gives way, even when the folder clicked is the one under it (#98);
         // the tab stays.
         self.drop_shown_page();

@@ -196,6 +196,17 @@ pub(crate) fn page_search_row(
         .children(end)
 }
 
+/// What a folder's row has after its path box, as last drawn: a document's row keeps it free, so
+/// its path box is as wide, and grows with the window the same.
+fn after_path_box(cx: &gpui::App) -> Pixels {
+    cx.try_global::<PathBoxSlot>()
+        .map(|slot| (slot.path.get(), slot.bar.get()))
+        .filter(|(path, _)| path.size.width > px(0.))
+        .map_or(px(0.), |(path, bar)| {
+            (bar.right() - path.right() - theme::s_4() - theme::s_12()).max(px(0.))
+        })
+}
+
 /// Share of the title row the search box takes at rest.
 const SEARCH_SHARE: f32 = 0.45;
 /// Narrowest and widest the search box rests at.
@@ -829,8 +840,18 @@ impl Explorer {
             })
             .child(back)
             .child(div().flex().flex_1().min_w(path_min()).h_full().child(path))
-            .child(tools)
-            .children(trailing)
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_end()
+                    .gap(theme::s_4())
+                    .h_full()
+                    .min_w(after_path_box(cx))
+                    .child(tools)
+                    .children(trailing),
+            )
             .children(overlays)
             .into_any_element()
     }

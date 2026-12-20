@@ -602,6 +602,20 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The tab of `owner` was opened from one that still shows the same folder: closing it goes
+    /// back there.
+    pub(super) fn opener_has_folder(&self, owner: &Owner, cx: &App) -> bool {
+        let opener = owner.opener.filter(|_| owner.own_tab);
+        self.tabs
+            .iter()
+            .flat_map(|t| t.panes.iter())
+            .filter(|p| Some(p.view.entity_id()) == opener)
+            .any(|p| {
+                self.page_icon(p.view.entity_id()).is_none()
+                    && p.view.read(cx).display_path() == owner.path.as_deref()
+            })
+    }
+
     /// The window's title: the active tab's folder or page, as the taskbar and tools that read
     /// window titles (Listary, AutoHotkey) see it.
     pub(crate) fn window_title(&self, cx: &App) -> String {

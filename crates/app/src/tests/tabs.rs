@@ -2386,7 +2386,9 @@ fn the_collapsed_sidebar_opens_while_the_pointer_rests_at_the_edge(cx: &mut Test
     change(cx, |st| st.sidebar_peek = true);
     let peek =
         |cx: &mut VisualTestContext| ws.update(cx, |ws, cx| ws.sidebar().read(cx).peek_open());
-    let rail = cx.debug_bounds("sidebar-rail").unwrap().center();
+    // Over a button: the room under them opens it too (Qxp).
+    let home: &'static str = format!("rail {}", t!("home.title")).leak();
+    let rail = cx.debug_bounds(home).unwrap().center();
     // The window's left edge, at the column's middle.
     let edge = gpui::point(gpui::px(2.), rail.y);
     let content = gpui::point(crate::theme::sidebar_full_width() + gpui::px(200.), rail.y);
@@ -2462,6 +2464,16 @@ fn the_collapsed_sidebar_opens_while_the_pointer_rests_at_the_edge(cx: &mut Test
     cx.run_until_parked();
     assert!(!peek(cx));
     assert!(cx.debug_bounds("sidebar-peek").is_none());
+
+    // Resting on the room under the buttons opens it as the edge does.
+    let empty = cx.debug_bounds("rail-empty").unwrap().center();
+    cx.simulate_mouse_move(empty, None, none);
+    cx.executor().advance_clock(Duration::from_millis(600));
+    cx.run_until_parked();
+    assert!(peek(cx), "rested under the buttons");
+    cx.simulate_mouse_move(content, None, none);
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
 
     // Off: resting does nothing.
     change(cx, |st| st.sidebar_peek = false);

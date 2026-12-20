@@ -249,6 +249,9 @@ impl Workspace {
             cx.notify();
             return;
         }
+        if !self.leave_file(&path, window, cx) {
+            return;
+        }
         // A page over the tab gives way, as when a folder is picked in the sidebar.
         self.drop_shown_page();
         let view = self.active_view().clone();

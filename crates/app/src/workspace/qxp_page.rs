@@ -24,6 +24,8 @@ pub(crate) struct Unsaved {
     view: EntityId,
     /// The side of a split tab being closed; `None` for the whole tab.
     side: Option<usize>,
+    /// The folder to go to instead of closing.
+    to: Option<PathBuf>,
     focus: gpui::FocusHandle,
 }
 
@@ -379,6 +381,51 @@ impl Workspace {
         self.pages.editors = editors;
     }
 
+    /// Closes the file shown to go to the folder `to`: saved, asked about or left as closing its
+    /// tab does. Its own folder is shown where the file was opened, else here. False: there is
+    /// nothing left to do, or it waits for the user's answer.
+    pub(super) fn leave_file(
+        &mut self,
+        to: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(ix) = self.pages.editors.iter().position(|p| self.shows(&p.owner)) else {
+            return true;
+        };
+        let view = self.pages.editors[ix].owner.view;
+        if self.hold_unsaved(&[view], None, window, cx) {
+            if let Some(asked) = self.pages.unsaved.as_mut().filter(|u| u.view == view) {
+                asked.to = Some(to.to_path_buf());
+            }
+            return false;
+        }
+        let left = self.pages.editors.remove(ix);
+        if let Some(keeper) = left.keeper {
+            keeper.update(cx, Keeper::send);
+        }
+        let pane = self.active_view().clone();
+        pane.update(cx, |pane, _| pane.file_left());
+        let same = pane
+            .read(cx)
+            .display_path()
+            .is_some_and(|here| crate::explorer::same_folder(here, to));
+        if same && self.opener_has_folder(&left.owner, cx) {
+            self.dismiss_page(&left.owner, window, cx);
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
+    /// Back from the file shown to its folder.
+    fn back_to_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = self.active_view().read(cx).display_path();
+        if let Some(folder) = folder.map(std::path::Path::to_path_buf) {
+            self.navigate_active(folder, window, cx);
+        }
+    }
+
     fn on_close(cx: &App) -> QxpOnClose {
         crate::qxp::setting(cx, |s| s.qxp_on_close)
     }
@@ -413,7 +460,12 @@ impl Workspace {
                 if self.pages.unsaved.is_none() {
                     let focus = cx.focus_handle();
                     window.focus(&focus, cx);
-                    self.pages.unsaved = Some(Unsaved { view, side, focus });
+                    self.pages.unsaved = Some(Unsaved {
+                        view,
+                        side,
+                        to: None,
+                        focus,
+                    });
                     cx.notify();
                 }
                 return true;
@@ -424,7 +476,7 @@ impl Workspace {
 
     /// The dialog's answer: `save` of `None` cancels the close.
     fn answer_unsaved(&mut self, save: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Unsaved { view, side, .. }) = self.pages.unsaved.take() else {
+        let Some(Unsaved { view, side, to, .. }) = self.pages.unsaved.take() else {
             return;
         };
         cx.notify();
@@ -440,6 +492,10 @@ impl Workspace {
             editor.discard(cx);
             true
         };
+        if let Some(to) = to.filter(|_| done) {
+            self.navigate_active(to, window, cx);
+            return;
+        }
         let tab = self
             .tabs
             .iter()
@@ -501,6 +557,37 @@ impl Workspace {
         )
     }
 
+    /// The right end of a document's row: what moves the window, and what closes it or, with the
+    /// tabs as icons, goes back to the folder.
+    fn file_corner(window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let buttons = if crate::qxp::bar::enabled() && theme::sidebar_collapsed() {
+            // The tabs are only icons: what closes the window is the way back.
+            crate::explorer::ghost_button(
+                "qxp-leave",
+                crate::assets::Icon::ArrowLeft,
+                true,
+                t!("nav.back"),
+                cx.listener(|this, _: &ClickEvent, window, cx| this.back_to_folder(window, cx)),
+            )
+            .into_any_element()
+        } else if crate::qxp::bar::enabled() {
+            crate::qxp::bar::window_corner(window, theme::surface()).into_any_element()
+        } else {
+            crate::explorer::caption_buttons(window).into_any_element()
+        };
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .child(
+                super::drag_area("qxp-editor-drag", cx)
+                    .w(theme::s_32())
+                    .h_full(),
+            )
+            .child(buttons)
+            .into_any_element()
+    }
+
     /// The paper holds it all: the pane's own path bar with the file as its last piece (Back,
     /// where a folder has Up, and the file's tools beside it), then the editor.
     pub(crate) fn render_editor_page(
@@ -517,25 +604,8 @@ impl Workspace {
             .view
             .clone();
         // With the tabs in the title bar, its row has the window buttons.
-        let trailing = (!Self::tabs_in_title(cx)).then(|| {
-            let buttons = if crate::qxp::bar::enabled() {
-                crate::qxp::bar::window_corner(window, theme::surface()).into_any_element()
-            } else {
-                crate::explorer::caption_buttons(window).into_any_element()
-            };
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .child(
-                    super::drag_area("qxp-editor-drag", cx)
-                        .w(theme::s_32())
-                        .h_full(),
-                )
-                .child(buttons)
-                .into_any_element()
-        });
-        // Back is closing: it saves, asks or leaves the text, as Ctrl+W does.
+        let trailing = (!Self::tabs_in_title(cx)).then(|| Self::file_corner(window, cx));
+        // Back closes the file: it saves, asks or leaves the text, as Ctrl+W does.
         let back = div()
             .flex_none()
             .flex()
@@ -548,7 +618,7 @@ impl Workspace {
                 true,
                 t!("nav.up"),
                 cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.close_active(&super::CloseTab, window, cx);
+                    this.back_to_folder(window, cx);
                 }),
             ))
             .into_any_element();
