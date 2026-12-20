@@ -567,7 +567,10 @@ impl Workspace {
                 crate::assets::Icon::ArrowLeft,
                 true,
                 t!("nav.back"),
-                cx.listener(|this, _: &ClickEvent, window, cx| this.back_to_folder(window, cx)),
+                cx.listener(|this, _: &ClickEvent, window, cx| {
+                    crate::qxp::bar::hold_close();
+                    this.back_to_folder(window, cx);
+                }),
             )
             .into_any_element()
         } else if crate::qxp::bar::enabled() {

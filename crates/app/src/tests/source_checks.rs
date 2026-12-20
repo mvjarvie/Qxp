@@ -941,6 +941,10 @@ const SHARED_STATE: &[(&str, &str)] = &[
         "whether the pointer is at the window buttons; a change refreshes the window",
     ),
     (
+        "qxp/bar.rs HELD",
+        "Close waits for the pointer to move after the way back; a change refreshes the window",
+    ),
+    (
         "qxp/marks.rs LETTERS",
         "the system's font files, read once; never changes",
     ),

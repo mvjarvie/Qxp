@@ -22,6 +22,14 @@ use crate::workspace::TooltipBelowExt as _;
 static ENABLED: AtomicBool = AtomicBool::new(false);
 /// Minimize and maximize are out.
 static OPEN: AtomicBool = AtomicBool::new(false);
+/// The way back out of a file was just clicked where Close comes in: Close waits for the pointer
+/// to move, so a double click there doesn't close the window.
+static HELD: AtomicBool = AtomicBool::new(false);
+
+/// After a click on the way back that sits where Close appears.
+pub(crate) fn hold_close() {
+    HELD.store(true, Ordering::Relaxed);
+}
 
 /// Set by the app. Left unset by upstream's tests, which expect its title row.
 pub(crate) fn enable() {
@@ -58,7 +66,9 @@ pub(crate) fn window_corner(window: &Window, over: Rgba) -> impl IntoElement {
                 .right_0()
                 .rounded(theme::r_8())
                 .when(open, |d| d.occlude().bg(over))
-                .child(crate::explorer::window_controls(window, open)),
+                .when(!HELD.load(Ordering::Relaxed), |d| {
+                    d.child(crate::explorer::window_controls(window, open))
+                }),
         )
 }
 
@@ -66,6 +76,9 @@ pub(crate) fn window_corner(window: &Window, over: Rgba) -> impl IntoElement {
 fn watch(close: Bounds<Pixels>, (): (), window: &mut Window, _: &mut gpui::App) {
     window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, _| {
         if phase == DispatchPhase::Capture {
+            if HELD.swap(false, Ordering::Relaxed) {
+                window.refresh();
+            }
             // Maximized, the corner above and right of Close is Close too.
             let edge = px(16.);
             let open = OPEN.load(Ordering::Relaxed);
