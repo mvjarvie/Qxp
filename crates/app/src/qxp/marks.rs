@@ -15,10 +15,30 @@ const GLOW: f32 = 0.4;
 /// Width of the units a PDF's page is measured in.
 pub(crate) const PAGE_UNITS: f32 = 1000.;
 
+/// What a stroke by hand is drawn with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Brush {
+    Pen,
+    Marker,
+    Soft,
+    Highlighter,
+}
+
+impl Brush {
+    /// The lines one over another that make it: how many times its width each is, and how solid.
+    const fn layers(self) -> &'static [(f32, f32)] {
+        match self {
+            Self::Pen => &[(1., 1.)],
+            Self::Marker => &[(1.5, 0.8)],
+            Self::Soft => &[(2., 0.1), (1.6, 0.14), (1.2, 0.22), (0.8, 0.5)],
+            Self::Highlighter => &[(4., GLOW)],
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Shape {
-    Pen(Vec<Spot>),
-    Highlighter(Vec<Spot>),
+    Stroke(Brush, Vec<Spot>),
     Line(Spot, Spot),
     Arrow(Spot, Spot),
     Rect(Spot, Spot),
@@ -29,9 +49,12 @@ pub(crate) enum Shape {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Mark {
     pub(crate) shape: Shape,
-    pub(crate) color: [u8; 3],
+    /// With how solid it is.
+    pub(crate) color: [u8; 4],
     /// Of the line; a text's letter size.
     pub(crate) width: f32,
+    /// A rectangle or an ellipse is painted whole.
+    pub(crate) fill: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -45,17 +68,17 @@ pub(crate) enum Step {
 /// A mark as lines and curves.
 pub(crate) struct Outline {
     pub(crate) steps: Vec<Step>,
-    /// Filled; else a line this wide.
+    /// Filled; else a line for each layer.
     pub(crate) fill: bool,
-    pub(crate) width: f32,
-    pub(crate) alpha: f32,
+    /// How wide and how solid each is.
+    pub(crate) layers: Vec<(f32, f32)>,
 }
 
 impl Mark {
     /// The mark goes on to `to`, as the mouse draws it.
     pub(crate) fn extend(&mut self, to: Spot) {
         match &mut self.shape {
-            Shape::Pen(spots) | Shape::Highlighter(spots) => spots.push(to),
+            Shape::Stroke(_, spots) => spots.push(to),
             Shape::Line(_, end)
             | Shape::Arrow(_, end)
             | Shape::Rect(_, end)
@@ -70,8 +93,7 @@ impl Mark {
         let all = |spots: &[Spot]| spots.iter().map(|&s| spot(s)).collect();
         Self {
             shape: match &self.shape {
-                Shape::Pen(spots) => Shape::Pen(all(spots)),
-                Shape::Highlighter(spots) => Shape::Highlighter(all(spots)),
+                Shape::Stroke(brush, spots) => Shape::Stroke(*brush, all(spots)),
                 &Shape::Line(a, b) => Shape::Line(spot(a), spot(b)),
                 &Shape::Arrow(a, b) => Shape::Arrow(spot(a), spot(b)),
                 &Shape::Rect(a, b) => Shape::Rect(spot(a), spot(b)),
@@ -80,6 +102,7 @@ impl Mark {
             },
             color: self.color,
             width: self.width * by,
+            fill: self.fill,
         }
     }
 
@@ -101,18 +124,18 @@ impl Mark {
                 Step::Close => {}
             }
         }
-        let room = outline.width;
+        let room = outline.layers.iter().map(|l| l.0).fold(0., f32::max);
         (out.0 - room, out.1 - room, out.2 + room, out.3 + room)
     }
 
     pub(crate) fn outline(&self) -> Outline {
         let mut steps = Vec::new();
-        let (mut fill, mut width, mut alpha) = (false, self.width, 1.);
+        let mut fill = false;
+        let mut layers = vec![(self.width, 1.)];
         match &self.shape {
-            Shape::Pen(spots) | Shape::Highlighter(spots) => {
-                if matches!(self.shape, Shape::Highlighter(_)) {
-                    (width, alpha) = (self.width * 4., GLOW);
-                }
+            Shape::Stroke(brush, spots) => {
+                let wide = |&(width, solid): &(f32, f32)| (self.width * width, solid);
+                layers = brush.layers().iter().map(wide).collect();
                 if let Some((&first, rest)) = spots.split_first() {
                     steps.push(Step::Move(first));
                     steps.extend(rest.iter().map(|&s| Step::Line(s)));
@@ -159,15 +182,23 @@ impl Mark {
                 ]);
             }
             Shape::Text(at, text) => {
-                (fill, width) = (true, 0.);
+                fill = true;
                 steps = letters(text, *at, self.width);
             }
+        }
+        if self.fill && matches!(self.shape, Shape::Rect(..) | Shape::Ellipse(..)) {
+            fill = true;
+        }
+        if fill {
+            layers = vec![(0., 1.)];
+        }
+        for (_, solid) in &mut layers {
+            *solid *= f32::from(self.color[3]) / 255.;
         }
         Outline {
             steps,
             fill,
-            width,
-            alpha,
+            layers,
         }
     }
 }
@@ -297,26 +328,28 @@ pub(crate) fn draw_on(base: &RgbaImage, marks: &[&Mark]) -> RgbaImage {
             }
         }
         let Some(path) = path.finish() else { continue };
-        let [r, g, b] = mark.color;
-        let mut paint = Paint::default();
-        let alpha = (outline.alpha * 255.).round() as u8;
-        paint.set_color(Color::from_rgba8(r, g, b, alpha));
-        if outline.fill {
-            layer.fill_path(
-                &path,
-                &paint,
-                FillRule::Winding,
-                Transform::identity(),
-                None,
-            );
-        } else {
-            let stroke = Stroke {
-                width: outline.width,
-                line_cap: LineCap::Round,
-                line_join: LineJoin::Round,
-                ..Stroke::default()
-            };
-            layer.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+        let [r, g, b, _] = mark.color;
+        for (width, solid) in outline.layers {
+            let mut paint = Paint::default();
+            let alpha = (solid * 255.).round() as u8;
+            paint.set_color(Color::from_rgba8(r, g, b, alpha));
+            if outline.fill {
+                layer.fill_path(
+                    &path,
+                    &paint,
+                    FillRule::Winding,
+                    Transform::identity(),
+                    None,
+                );
+            } else {
+                let stroke = Stroke {
+                    width,
+                    line_cap: LineCap::Round,
+                    line_join: LineJoin::Round,
+                    ..Stroke::default()
+                };
+                layer.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+            }
         }
     }
     let mut out = base.clone();
@@ -479,46 +512,51 @@ fn annotation(
         let (x, y) = place(spot);
         [number(x), number(y)]
     };
-    let mut ops = vec![Operation::new("gs", vec!["A".into()])];
-    let color: Vec<Object> = mark
-        .color
+    let color: Vec<Object> = mark.color[..3]
         .iter()
         .map(|&c| number(f32::from(c) / 255.))
         .collect();
-    if outline.fill {
-        ops.push(Operation::new("rg", color));
-    } else {
-        ops.push(Operation::new("RG", color));
-        ops.push(Operation::new("w", vec![number(outline.width * scale)]));
-        ops.push(Operation::new("J", vec![1.into()]));
-        ops.push(Operation::new("j", vec![1.into()]));
+    let mut ops = vec![
+        Operation::new(if outline.fill { "rg" } else { "RG" }, color),
+        Operation::new("J", vec![1.into()]),
+        Operation::new("j", vec![1.into()]),
+    ];
+    let highlighter = matches!(mark.shape, Shape::Stroke(Brush::Highlighter, _));
+    let mut states = Dictionary::new();
+    for (i, &(width, solid)) in outline.layers.iter().enumerate() {
+        let name = format!("A{i}");
+        ops.push(Operation::new("gs", vec![name.as_str().into()]));
+        states.set(
+            name,
+            dictionary! {
+                "ca" => solid,
+                "CA" => solid,
+                "BM" => if highlighter { "Multiply" } else { "Normal" },
+            },
+        );
+        ops.push(Operation::new("w", vec![number(width * scale)]));
+        for step in &outline.steps {
+            ops.push(match *step {
+                Step::Move(a) => Operation::new("m", pair(a).to_vec()),
+                Step::Line(a) => Operation::new("l", pair(a).to_vec()),
+                Step::Curve(a, b, c) => Operation::new("c", [pair(a), pair(b), pair(c)].concat()),
+                Step::Close => Operation::new("h", vec![]),
+            });
+        }
+        ops.push(Operation::new(if outline.fill { "f" } else { "S" }, vec![]));
     }
-    for step in &outline.steps {
-        ops.push(match *step {
-            Step::Move(a) => Operation::new("m", pair(a).to_vec()),
-            Step::Line(a) => Operation::new("l", pair(a).to_vec()),
-            Step::Curve(a, b, c) => Operation::new("c", [pair(a), pair(b), pair(c)].concat()),
-            Step::Close => Operation::new("h", vec![]),
-        });
-    }
-    ops.push(Operation::new(if outline.fill { "f" } else { "S" }, vec![]));
     let (x0, y0, x1, y1) = mark.bounds();
     let (a, b) = (place((x0, y0)), place((x1, y1)));
     let rect: Vec<Object> = [a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)]
         .into_iter()
         .map(number)
         .collect();
-    let see_through: Dictionary = dictionary! {
-        "ca" => outline.alpha,
-        "CA" => outline.alpha,
-        "BM" => if outline.alpha < 1. { "Multiply" } else { "Normal" },
-    };
     let drawing = Stream::new(
         dictionary! {
             "Type" => "XObject",
             "Subtype" => "Form",
             "BBox" => rect.clone(),
-            "Resources" => dictionary! { "ExtGState" => dictionary! { "A" => see_through } },
+            "Resources" => dictionary! { "ExtGState" => states },
         },
         Content { operations: ops }
             .encode()
@@ -543,8 +581,9 @@ mod tests {
     fn mark(shape: Shape) -> Mark {
         Mark {
             shape,
-            color: [255, 0, 0],
+            color: [255, 0, 0, 255],
             width: 4.,
+            fill: false,
         }
     }
 
@@ -553,12 +592,26 @@ mod tests {
         let white = image::Rgba([255; 4]);
         let base = RgbaImage::from_pixel(100, 100, white);
         let line = mark(Shape::Line((10., 10.), (90., 10.)));
-        let glow = mark(Shape::Highlighter(vec![(10., 50.), (90., 50.)]));
+        let glow = mark(Shape::Stroke(
+            Brush::Highlighter,
+            vec![(10., 50.), (90., 50.)],
+        ));
         let out = draw_on(&base, &[&line, &glow]);
         assert_eq!(out.get_pixel(50, 10).0, [255, 0, 0, 255]);
         assert_eq!(*out.get_pixel(50, 90), white);
         let through = out.get_pixel(50, 50).0;
         assert!(through[1] > 100 && through[1] < 200, "{through:?}");
+    }
+
+    #[test]
+    fn a_filled_shape_is_as_solid_as_its_color() {
+        let base = RgbaImage::from_pixel(60, 60, image::Rgba([255; 4]));
+        let mut square = mark(Shape::Rect((10., 10.), (50., 50.)));
+        assert_eq!(draw_on(&base, &[&square]).get_pixel(30, 30).0, [255; 4]);
+        square.fill = true;
+        square.color[3] = 128;
+        let inside = draw_on(&base, &[&square]).get_pixel(30, 30).0;
+        assert!(inside[0] == 255 && (125..=130).contains(&inside[1]));
     }
 
     #[test]

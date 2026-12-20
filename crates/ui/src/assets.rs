@@ -192,6 +192,22 @@ icons![
     Workspaces => "workspaces",
     Explorer => "explorer",
     WindowStart => "window-start",
+    // Qxp: what draws on a picture
+    DrawHand => "draw-hand",
+    DrawPen => "draw-pen",
+    DrawHighlighter => "draw-highlighter",
+    DrawMarker => "draw-marker",
+    DrawBrush => "draw-brush",
+    DrawEraser => "draw-eraser",
+    DrawLine => "draw-line",
+    DrawArrow => "draw-arrow",
+    DrawRect => "draw-rect",
+    DrawEllipse => "draw-ellipse",
+    DrawText => "draw-text",
+    DrawCrop => "draw-crop",
+    DrawFill => "draw-fill",
+    Minus => "minus",
+    SaveAs => "save-as",
 ];
 
 impl Icon {

@@ -8,12 +8,16 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::{
-    Bounds, DispatchPhase, IntoElement, MouseExitEvent, MouseMoveEvent, Pixels, Rgba, Window,
-    canvas, div, point, prelude::*, px,
+    AnyElement, App, Bounds, DispatchPhase, Entity, Focusable as _, IntoElement, MouseExitEvent,
+    MouseMoveEvent, Pixels, Rgba, Stateful, Window, canvas, div, point, prelude::*, px, svg,
 };
 
+use crate::assets::Icon;
+use crate::components::{IconButton, IconButtonSize};
 use crate::settings::{Settings, TabLayout};
+use crate::text_input::TextInput;
 use crate::theme;
+use crate::workspace::TooltipBelowExt as _;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 /// Minimize and maximize are out.
@@ -84,4 +88,70 @@ fn set_open(open: bool, window: &mut Window) {
     if OPEN.swap(open, Ordering::Relaxed) != open {
         window.refresh();
     }
+}
+
+/// The box to search in a file, in the place of its path: where a folder has its own.
+pub(crate) fn search_box(
+    input: &Entity<TextInput>,
+    tools: Vec<AnyElement>,
+    window: &Window,
+    cx: &App,
+) -> Stateful<gpui::Div> {
+    let focused = input.focus_handle(cx).is_focused(window);
+    let typed = !input.read(cx).text().is_empty();
+    div()
+        .id("qxp-search")
+        .debug_selector(|| "qxp-search".to_owned())
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .flex()
+        .items_center()
+        .child(
+            crate::components::search_frame(focused, typed)
+                .flex_1()
+                .min_w_0()
+                .child(
+                    svg()
+                        .path(Icon::Search.path())
+                        .size(theme::icon())
+                        .flex_none()
+                        .text_color(theme::text_muted()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .child(input.clone()),
+                )
+                .children(tools),
+        )
+}
+
+/// A button in [`search_box`], or another small one, with its name as a tooltip.
+pub(crate) fn small_tool(
+    id: &'static str,
+    icon: Icon,
+    label: std::borrow::Cow<'static, str>,
+    lit: bool,
+) -> Stateful<gpui::Div> {
+    let label = label.into_owned();
+    IconButton::new(id, icon, label.clone())
+        .size(IconButtonSize::Compact)
+        .selected(lit)
+        .into_div()
+        .debug_selector(move || id.to_owned())
+        .tooltip_below(label)
+}
+
+/// How many matches there are, beside what is searched for.
+pub(crate) fn found(text: String) -> AnyElement {
+    div()
+        .flex_none()
+        .px(theme::s_4())
+        .text_size(theme::fs_12())
+        .text_color(theme::text_muted())
+        .child(text)
+        .into_any_element()
 }

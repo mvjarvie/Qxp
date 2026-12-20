@@ -299,3 +299,71 @@ fn text_written_on_a_picture_is_saved_and_copied_with_it(cx: &mut TestAppContext
     cx.run_until_parked();
     assert!(drawn(image::open(&file).unwrap().into_rgba8()), "saved");
 }
+
+#[gpui::test]
+fn the_magnifier_searches_the_file_in_the_bar(cx: &mut TestAppContext) {
+    let (dir, ws, cx) = editing(cx, "a.txt", "uno dos\ntres dos\n");
+    let search = |cx: &mut gpui::VisualTestContext, text: &str| {
+        let at = cx.debug_bounds("path-search").expect("the magnifier");
+        click(cx, at.center(), 1);
+        assert!(cx.debug_bounds("qxp-search").is_some(), "in the bar");
+        cx.simulate_input(text);
+        cx.run_until_parked();
+    };
+    // From the first match to the second, which is then written over.
+    search(cx, "dos");
+    cx.simulate_keystrokes("enter escape");
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("ctrl-s");
+    cx.run_until_parked();
+    let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+    assert_eq!(read("a.txt"), "uno dos\ntres x\n");
+
+    let table = dir.path().join("b.csv");
+    std::fs::write(&table, "a,b\n1,Dos\n3,4\n").unwrap();
+    ws.update_in(cx, |ws, window, cx| ws.edit_file(table, window, cx));
+    cx.run_until_parked();
+    search(cx, "dos");
+    cx.simulate_keystrokes("escape delete ctrl-s");
+    cx.run_until_parked();
+    assert_eq!(read("b.csv"), "a,b\n1,\n3,4\n", "the cell found is chosen");
+}
+
+#[gpui::test]
+fn the_wheel_zooms_a_picture_and_its_crop_is_applied(cx: &mut TestAppContext) {
+    let (dir, ws, cx) = editing(cx, "a.txt", "");
+    let file = dir.path().join("a.png");
+    image::RgbaImage::from_pixel(200, 100, image::Rgba([255; 4]))
+        .save(&file)
+        .unwrap();
+    let path = file.clone();
+    ws.update_in(cx, |ws, window, cx| ws.edit_file(path, window, cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("path-search").is_none(), "no text in it");
+    let sheet = cx.debug_bounds("qxp-viewer").unwrap();
+    let zoom = |ws: &gpui::Entity<crate::workspace::Workspace>,
+                cx: &mut gpui::VisualTestContext| {
+        ws.update(cx, |ws, cx| ws.picture_zoom(cx).unwrap())
+    };
+    let before = zoom(&ws, cx);
+    cx.simulate_event(gpui::ScrollEvent {
+        position: sheet.center(),
+        delta: gpui::ScrollDelta::Lines(gpui::point(0., 3.)),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert!(zoom(&ws, cx) > before, "with no key held");
+    // Cropping shows all of it, in the middle: half its width is cut by the right side.
+    cx.simulate_keystrokes("c");
+    cx.run_until_parked();
+    let (middle, half) = (sheet.center(), gpui::px(50. * zoom(&ws, cx) * 2.));
+    let drag = |cx: &mut gpui::VisualTestContext, from, to| {
+        cx.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_move(to, gpui::MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::default());
+    };
+    drag(cx, middle + gpui::point(half, gpui::px(0.)), middle);
+    cx.simulate_keystrokes("enter ctrl-s");
+    cx.run_until_parked();
+    assert_eq!(image::image_dimensions(&file).unwrap(), (100, 100));
+}

@@ -783,6 +783,11 @@ impl Explorer {
         }
     }
 
+    /// The magnifier the bar ends with over a file, which searches in it.
+    pub(crate) fn set_file_finder(&mut self, finder: Option<AnyElement>) {
+        self.path_bar.finder = finder;
+    }
+
     /// The editor's first row (Qxp): the pane row's path bar with the file as its last piece,
     /// Back (what Up is in a folder) before it, and the file's `tools` and the window's
     /// `trailing` buttons after it, drawn by the workspace over this pane.
@@ -790,6 +795,7 @@ impl Explorer {
         &mut self,
         file: PathBuf,
         back: AnyElement,
+        search: Option<AnyElement>,
         tools: AnyElement,
         trailing: Option<AnyElement>,
         window: &mut Window,
@@ -798,7 +804,7 @@ impl Explorer {
         self.path_bar.file = Some(file);
         self.path_bar.home = None;
         let compact_top = crate::qxp::bar::compact_in(cx);
-        let path = self.render_path_slot(false, false, window, cx);
+        let path = search.unwrap_or_else(|| self.render_path_slot(false, false, window, cx));
         let overlays = self.render_path_overlays(window, cx);
         div()
             .id("editor-path-row")

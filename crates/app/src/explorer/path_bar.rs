@@ -292,6 +292,8 @@ pub(super) struct PathBar {
     /// Set while the editor shows this file in place of the list: the file is the bar's last
     /// piece, and the › beside it lists the folder's files the editor can open.
     pub(super) file: Option<PathBuf>,
+    /// The magnifier that searches in that file, put here for the next drawing.
+    pub(super) finder: Option<AnyElement>,
     /// Width of the title bar slot the bar fills.
     pub(super) slot: SlotWidth,
 }
@@ -308,6 +310,7 @@ impl PathBar {
             editing: false,
             home: None,
             file: None,
+            finder: None,
             slot: SlotWidth::default(),
         }
     }
@@ -1358,8 +1361,14 @@ impl Explorer {
             .filter(|_| !compact && search_tag.is_none())
             .map(|dir| Self::tail_chevron(dir, tail_open, cx));
         // Tabs in the title bar: the magnifier at the bar's end turns it into the search box.
-        let magnifier =
-            (self.display.search_in_path && !on_home).then(|| Self::path_search_magnifier(cx));
+        // Over a file, it is the file that is searched.
+        let searches_folder =
+            self.display.search_in_path && !on_home && self.path_bar.file.is_none();
+        let magnifier = self
+            .path_bar
+            .finder
+            .take()
+            .or_else(|| searches_folder.then(|| Self::path_search_magnifier(cx)));
         // The bar fills its slot. Pointed at, its hairline shows, as a text box's at rest; the
         // crumbs light up inside it.
         bar.cursor_text()

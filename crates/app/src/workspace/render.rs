@@ -175,7 +175,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, a: &crate::explorer::FocusFilter, window, cx| {
                 // A page with a search box of its own (the Recycle Bin, Home) keeps the key
                 // (#559); otherwise the page steps aside for the folder under it (#77).
-                if !this.focus_page_search(window, cx) {
+                if !this.find_in_file(window, cx) && !this.focus_page_search(window, cx) {
                     this.page_key(window, cx, |e, window, cx| e.focus_filter(a, window, cx));
                 }
             }))

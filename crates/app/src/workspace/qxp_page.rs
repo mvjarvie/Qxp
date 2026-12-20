@@ -8,12 +8,13 @@ use rust_i18n::t;
 
 use super::Workspace;
 use super::pages::Owner;
-use crate::components::{Button, Dialog, DialogButtons};
+use crate::components::{Button, Dialog, DialogButtons, IconButton, IconButtonSize};
 use crate::qxp::EditFile;
-use crate::qxp::editor::{Editor, OpenFile};
+use crate::qxp::editor::{Editor, Find, OpenFile};
 use crate::qxp::viewer::{self, Viewer};
 use crate::settings::QxpOnClose;
 use crate::theme;
+use crate::workspace::TooltipBelowExt as _;
 
 /// A close held until the user says what to do with a file's unsaved changes.
 pub(crate) struct Unsaved {
@@ -159,6 +160,26 @@ impl Workspace {
 
     pub(crate) fn editor_focus(&self, cx: &App) -> Option<gpui::FocusHandle> {
         self.shown_editor().map(|p| p.view.focus_handle(cx))
+    }
+
+    /// Opens the search of the file shown, in its path box. False: there is no file.
+    pub(super) fn find_in_file(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(page) = self.shown_editor() else {
+            return false;
+        };
+        match &page.view {
+            DocView::Text(e) => e.update(cx, |e, cx| e.open_find(&Find, window, cx)),
+            DocView::Sheet(v) => v.update(cx, |v, cx| v.open_find(&Find, window, cx)),
+        }
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn picture_zoom(&self, cx: &App) -> Option<f32> {
+        match &self.shown_editor()?.view {
+            DocView::Sheet(v) => Some(v.read(cx).scale()),
+            DocView::Text(_) => None,
+        }
     }
 
     fn focus_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -359,19 +380,37 @@ impl Workspace {
                 }),
             ))
             .into_any_element();
-        let (tools, shown) = match &page.view {
+        let (can_find, search, tools, shown) = match &page.view {
             DocView::Text(e) => (
+                e.read(cx).searchable(),
+                e.update(cx, |e, cx| e.render_search(window, cx)),
                 e.update(cx, |e, cx| e.render_tools(window, cx)),
                 e.clone().into_any_element(),
             ),
             DocView::Sheet(v) => (
+                v.read(cx).searchable(),
+                v.update(cx, |v, cx| v.render_search(window, cx)),
                 v.update(cx, |v, cx| v.render_tools(window, cx)),
                 v.clone().into_any_element(),
             ),
         };
+        let finder = can_find.then(|| {
+            let tip = crate::commands::with_key(t!("qxp.editor.find"), "focus_filter", cx);
+            IconButton::new("path-search", crate::assets::Icon::Search, tip.clone())
+                .size(IconButtonSize::Compact)
+                .into_div()
+                .tooltip_below(tip)
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    // Not a click on the bar, which would start editing the path.
+                    cx.stop_propagation();
+                    this.find_in_file(window, cx);
+                }))
+                .into_any_element()
+        });
         let file = page.view.path(cx);
         let row = under.update(cx, |e, cx| {
-            e.render_editor_path_row(file, back, tools, trailing, window, cx)
+            e.set_file_finder(finder);
+            e.render_editor_path_row(file, back, search, tools, trailing, window, cx)
         });
         Some(
             div()

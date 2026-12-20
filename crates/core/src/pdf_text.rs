@@ -48,22 +48,7 @@ pub fn search_text<T>(
     stop: &mut dyn FnMut() -> bool,
     found: &mut dyn FnMut(&str) -> Option<T>,
 ) -> Option<T> {
-    let mut bytes = Vec::new();
-    reader.take(MAX_FILE + 1).read_to_end(&mut bytes).ok()?;
-    if bytes.len() as u64 > MAX_FILE || !is_pdf(&bytes) || stop() {
-        return None;
-    }
-    let options = LoadOptions {
-        filter: Some(drop_images),
-        max_decompressed_size: Some(MAX_STREAM),
-        ..LoadOptions::default()
-    };
-    let doc = Document::load_mem_with_options(&bytes, options).ok()?;
-    drop(bytes);
-    // Still encrypted after loading: the empty password didn't open it.
-    if doc.is_encrypted() {
-        return None;
-    }
+    let doc = load(reader, stop)?;
     for page in doc.get_pages().into_values().take(MAX_PAGES) {
         if stop() {
             return None;
@@ -79,6 +64,36 @@ pub fn search_text<T>(
         }
     }
     None
+}
+
+/// The text of every page, empty for one that can't be read; `None` as in [`search_text`].
+pub fn page_texts(reader: impl Read) -> Option<Vec<String>> {
+    let stop = &mut || false;
+    let doc = load(reader, stop)?;
+    let pages = doc.get_pages().into_values();
+    Some(
+        pages
+            .map(|page| page_text(&doc, page, stop).unwrap_or_default())
+            .collect(),
+    )
+}
+
+/// Parses the file without its images, unless it is too big or needs a password.
+fn load(reader: impl Read, stop: &mut dyn FnMut() -> bool) -> Option<Document> {
+    let mut bytes = Vec::new();
+    reader.take(MAX_FILE + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX_FILE || !is_pdf(&bytes) || stop() {
+        return None;
+    }
+    let options = LoadOptions {
+        filter: Some(drop_images),
+        max_decompressed_size: Some(MAX_STREAM),
+        ..LoadOptions::default()
+    };
+    let doc = Document::load_mem_with_options(&bytes, options).ok()?;
+    drop(bytes);
+    // Still encrypted after loading: the empty password didn't open it.
+    (!doc.is_encrypted()).then_some(doc)
 }
 
 /// A PDF header in the first kilobyte (some writers put junk before it).
@@ -556,6 +571,15 @@ mod tests {
         search_text(bytes, &mut || false, &mut |line| {
             line.contains(needle).then(|| line.to_owned())
         })
+    }
+
+    #[test]
+    fn each_page_gives_its_text() {
+        let pages: [&[&str]; 3] = [&["uno"], &[], &["dos", "tres"]];
+        let file = fixtures::pdf(&pages, true);
+        let texts = page_texts(&file[..]).unwrap();
+        let texts: Vec<_> = texts.iter().map(|t| t.trim()).collect();
+        assert_eq!(texts, ["uno", "", "dos\ntres"]);
     }
 
     #[test]

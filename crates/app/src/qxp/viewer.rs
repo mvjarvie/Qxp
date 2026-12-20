@@ -1,7 +1,12 @@
 //! Pictures and PDFs in a tab: look at them, draw on them, crop, copy and save. A PDF's pages
 //! are drawn by Windows as they come into view; a picture is one page.
 
+mod dock;
+mod find;
+
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
@@ -13,9 +18,9 @@ use image::RgbaImage;
 use rust_i18n::t;
 
 use super::has_extension;
-use super::marks::{self, Mark, PAGE_UNITS, Shape, Spot, Step};
+use super::marks::{self, Brush, Mark, PAGE_UNITS, Shape, Spot, Step};
 use crate::assets::Icon;
-use crate::components::{Button, ButtonVariant, IconButton};
+use crate::components::IconButton;
 use crate::shell::Shell;
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme;
@@ -35,17 +40,8 @@ const MAX_SIDE: u32 = 8192;
 const IN_FLIGHT: usize = 2;
 const ZOOMS: (f32, f32) = (0.05, 16.);
 
-const COLORS: [[u8; 3]; 8] = [
-    [239, 68, 68],
-    [249, 115, 22],
-    [250, 204, 21],
-    [34, 197, 94],
-    [14, 165, 233],
-    [91, 95, 199],
-    [17, 17, 17],
-    [255, 255, 255],
-];
-const WIDTHS: [f32; 3] = [2., 4., 8.];
+/// Room the controls take under a picture to crop, above and below as it is in the middle.
+const CROP_ROOM: f32 = 220.;
 
 pub(crate) fn shows(path: &Path) -> bool {
     has_extension(path, PICTURES) || has_extension(path, &["pdf"])
@@ -55,6 +51,8 @@ pub(crate) fn shows(path: &Path) -> bool {
 enum Tool {
     Pan,
     Pen,
+    Marker,
+    Brush,
     Highlighter,
     Line,
     Arrow,
@@ -66,23 +64,33 @@ enum Tool {
 }
 
 impl Tool {
-    const ALL: [Self; 10] = [
-        Self::Pan,
-        Self::Pen,
-        Self::Highlighter,
-        Self::Line,
-        Self::Arrow,
-        Self::Rect,
-        Self::Ellipse,
-        Self::Text,
-        Self::Eraser,
-        Self::Crop,
+    /// Each with its button's name, its icon and its key, as in qlk.
+    const ALL: [(Self, &'static str, Icon, &'static str); 12] = [
+        (Self::Pan, "qxp-v-Pan", Icon::DrawHand, "v"),
+        (Self::Pen, "qxp-v-Pen", Icon::DrawPen, "p"),
+        (Self::Marker, "qxp-v-Marker", Icon::DrawMarker, "m"),
+        (Self::Brush, "qxp-v-Brush", Icon::DrawBrush, "b"),
+        (
+            Self::Highlighter,
+            "qxp-v-Highlighter",
+            Icon::DrawHighlighter,
+            "h",
+        ),
+        (Self::Eraser, "qxp-v-Eraser", Icon::DrawEraser, "x"),
+        (Self::Line, "qxp-v-Line", Icon::DrawLine, "l"),
+        (Self::Arrow, "qxp-v-Arrow", Icon::DrawArrow, "a"),
+        (Self::Rect, "qxp-v-Rect", Icon::DrawRect, "r"),
+        (Self::Ellipse, "qxp-v-Ellipse", Icon::DrawEllipse, "o"),
+        (Self::Text, "qxp-v-Text", Icon::DrawText, "t"),
+        (Self::Crop, "qxp-v-Crop", Icon::DrawCrop, "c"),
     ];
 
     fn name(self) -> std::borrow::Cow<'static, str> {
         match self {
             Self::Pan => t!("qxp.viewer.pan"),
             Self::Pen => t!("qxp.viewer.pen"),
+            Self::Marker => t!("qxp.viewer.marker"),
+            Self::Brush => t!("qxp.viewer.brush"),
             Self::Highlighter => t!("qxp.viewer.highlighter"),
             Self::Line => t!("qxp.viewer.line"),
             Self::Arrow => t!("qxp.viewer.arrow"),
@@ -134,7 +142,8 @@ type Marks = Vec<(usize, Mark)>;
 enum Drag {
     Pan(Point<Pixels>),
     Draw(usize),
-    Crop(usize, Spot, Spot),
+    /// What of the frame is held, from where, and the frame as it was.
+    Crop(dock::Hold, Spot, dock::Frame),
     Erase,
 }
 
@@ -149,8 +158,17 @@ pub(crate) struct Viewer {
     /// The picture and its marks before each crop.
     crops: Vec<(Arc<RgbaImage>, Marks)>,
     tool: Tool,
-    color: [u8; 3],
+    color: [u8; 4],
     width: f32,
+    /// Rectangles and ellipses are painted whole.
+    fill: bool,
+    /// What is kept of the picture, while it is cropped.
+    crop: Option<dock::Frame>,
+    /// Any color can be chosen: the one there is.
+    picker: Option<dock::Hue>,
+    /// Which slider is held: the color's square and strip, how solid, and the thickness.
+    held: [Rc<Cell<bool>>; 4],
+    find: Option<find::Finding>,
     /// The drawing tools are out.
     drawing: bool,
     /// Pixels of the window for each unit; `None` fits the window.
@@ -248,8 +266,13 @@ impl Viewer {
             redo: Vec::new(),
             crops: Vec::new(),
             tool: Tool::Pan,
-            color: COLORS[0],
-            width: WIDTHS[1],
+            color: dock::FIRST_COLOR,
+            width: 4.,
+            fill: false,
+            crop: None,
+            picker: None,
+            held: <[Rc<Cell<bool>>; 4]>::default(),
+            find: None,
             drawing: false,
             zoom: None,
             scroll: Point::default(),
@@ -275,6 +298,11 @@ impl Viewer {
         self.redo.clear();
         self.crops.clear();
         self.writing = None;
+        self.find = None;
+        if self.tool == Tool::Crop {
+            self.tool = Tool::Pan;
+        }
+        self.crop = None;
         self.zoom = None;
         self.scroll = Point::default();
         self.status.clear();
@@ -353,7 +381,7 @@ impl Viewer {
     // --- Where things are ---
 
     /// Pixels of the window for each unit of a page.
-    fn scale(&self) -> f32 {
+    pub(crate) fn scale(&self) -> f32 {
         let fit = || {
             let Some(page) = self.pages.first() else {
                 return 1.;
@@ -364,12 +392,24 @@ impl Viewer {
                 // A page as wide as it reads well.
                 wide.min(1000.) / page.size.0
             } else {
-                (wide / page.size.0)
-                    .min(room(self.bounds.size.height) / page.size.1)
-                    .min(1.)
+                let mut high = room(self.bounds.size.height);
+                if self.tool == Tool::Crop {
+                    high = (high - CROP_ROOM).max(40.);
+                }
+                (wide / page.size.0).min(high / page.size.1).min(1.)
             }
         };
         self.zoom.unwrap_or_else(fit)
+    }
+
+    /// All of the document's width, or all of the picture, in the window.
+    fn fit(&mut self) {
+        self.zoom = None;
+        self.scroll = if self.is_pdf() {
+            point(px(0.), self.scroll.y)
+        } else {
+            Point::default()
+        };
     }
 
     /// Each page's place, from the top left corner of them all.
@@ -409,8 +449,17 @@ impl Viewer {
             (wide - view.width).max(px(0.)),
             (high - view.height).max(px(0.)),
         );
-        self.scroll.x = self.scroll.x.min(most.x).max(px(0.));
-        self.scroll.y = self.scroll.y.min(most.y).max(px(0.));
+        // A picture can be taken half out of the window, so any part of it goes where it is
+        // looked at; a PDF's last page only comes out from under the controls.
+        let (before, after) = if self.is_pdf() {
+            let dock = if self.drawing { px(120.) } else { px(0.) };
+            (Point::default(), point(px(0.), dock))
+        } else {
+            let half = point(view.width / 2., view.height / 2.);
+            (half, half)
+        };
+        self.scroll.x = self.scroll.x.min(most.x + after.x).max(-before.x);
+        self.scroll.y = self.scroll.y.min(most.y + after.y).max(-before.y);
     }
 
     /// The page at a place of the window, and where on it, in its units.
@@ -494,11 +543,12 @@ impl Viewer {
             failed: false,
         }];
         self.doc = Doc::Picture(picture);
-        self.zoom = None;
+        self.crop = None;
+        self.fit();
         cx.notify();
     }
 
-    fn crop(&mut self, a: Spot, b: Spot, cx: &mut Context<Self>) {
+    fn crop_to(&mut self, a: Spot, b: Spot, cx: &mut Context<Self>) {
         let Doc::Picture(picture) = &self.doc else {
             return;
         };
@@ -515,8 +565,13 @@ impl Viewer {
             .to_image();
         self.crops.push((old, std::mem::take(&mut self.marks)));
         self.redo.clear();
-        self.tool = Tool::Pan;
         self.show_picture(Arc::new(cut), cx);
+    }
+
+    fn clear(&mut self, cx: &mut Context<Self>) {
+        self.marks.clear();
+        self.redo.clear();
+        cx.notify();
     }
 
     fn drawn_picture(&self, picture: &RgbaImage) -> RgbaImage {
@@ -580,6 +635,7 @@ impl Viewer {
                 shape: Shape::Text(writing.at, text),
                 color: self.color,
                 width: self.letter_size() / self.scale(),
+                fill: false,
             };
             self.marks.push((writing.page, mark));
             self.redo.clear();
@@ -597,36 +653,75 @@ impl Viewer {
         if !self.dirty() {
             return true;
         }
+        let target = if self.is_pdf() || has_extension(&self.path, SAVED_AS_THEY_ARE) {
+            self.path.clone()
+        } else {
+            let dir = self.path.parent().unwrap_or(&self.path);
+            let stem = self.path.file_stem().unwrap_or_default().to_string_lossy();
+            free_name(dir, &stem)
+        };
+        self.write_to(&target, cx)
+    }
+
+    /// Asks for a name and saves it there, going on with that file.
+    fn save_as(&mut self, cx: &mut Context<Self>) {
+        self.keep_writing(cx);
+        let dir = self.path.parent().unwrap_or(&self.path);
+        let name = self.path.file_name().unwrap_or_default().to_string_lossy();
+        let asked = cx.prompt_for_new_path(dir, Some(&name));
+        let turn = self.turn;
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(mut target))) = asked.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.turn != turn {
+                    return;
+                }
+                if target.extension().is_none() {
+                    target.set_extension(if this.is_pdf() { "pdf" } else { "png" });
+                }
+                if this.write_to(&target, cx) {
+                    this.path = target;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn write_to(&mut self, target: &Path, cx: &mut Context<Self>) -> bool {
         let done = match &self.doc {
             Doc::Picture(picture) => {
                 let picture = self.drawn_picture(picture);
-                let beside = (!has_extension(&self.path, SAVED_AS_THEY_ARE)).then(|| {
-                    let dir = self.path.parent().unwrap_or(&self.path);
-                    let stem = self.path.file_stem().unwrap_or_default().to_string_lossy();
-                    free_name(dir, &stem)
-                });
-                let target = beside.as_ref().unwrap_or(&self.path);
-                marks::save_picture(&picture, target).map(|()| {
-                    let said = beside.as_ref().map_or_else(
-                        || t!("qxp.editor.saved").into_owned(),
-                        |p| {
-                            let name = p.file_name().unwrap_or_default().to_string_lossy();
-                            t!("qxp.viewer.saved_as", name = name).into_owned()
-                        },
-                    );
-                    (Some(picture), said)
-                })
+                marks::save_picture(&picture, target).map(|()| Some(picture))
             }
-            Doc::Pdf => marks::save_in_pdf(&self.path, &self.marks)
-                .map(|()| (None, t!("qxp.editor.saved").into_owned())),
+            Doc::Pdf => {
+                let copied = if target == self.path {
+                    Ok(())
+                } else {
+                    std::fs::copy(&self.path, target)
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
+                };
+                copied
+                    .and_then(|()| marks::save_in_pdf(target, &self.marks))
+                    .map(|()| None)
+            }
             Doc::Loading | Doc::Failed(_) => return false,
         };
+        let said = if target == self.path {
+            t!("qxp.editor.saved").into_owned()
+        } else {
+            let name = target.file_name().unwrap_or_default().to_string_lossy();
+            t!("qxp.viewer.saved_as", name = name).into_owned()
+        };
         match done {
-            Ok((picture, said)) => {
+            Ok(picture) => {
                 self.marks.clear();
                 self.redo.clear();
                 self.crops.clear();
-                let zoom = self.zoom;
+                let (zoom, scroll) = (self.zoom, self.scroll);
                 if let Some(picture) = picture {
                     self.show_picture(Arc::new(picture), cx);
                 } else {
@@ -639,7 +734,7 @@ impl Viewer {
                     }
                     self.turn += 1;
                 }
-                self.zoom = zoom;
+                (self.zoom, self.scroll) = (zoom, scroll);
                 self.status = said;
                 true
             }
@@ -740,7 +835,9 @@ impl Viewer {
         if self.is_pdf() {
             return;
         }
-        if self.dirty() {
+        // Saved by itself when leaving it, if that is the setting.
+        let saves = super::setting(cx, |s| s.qxp_on_close) == crate::settings::QxpOnClose::Save;
+        if self.dirty() && !(saves && self.save(cx)) {
             self.status = t!("qxp.editor.unsaved").into_owned();
             cx.notify();
             return;
@@ -784,6 +881,12 @@ impl Viewer {
         if key.modifiers.alt {
             return;
         }
+        if !ctrl && let Some((tool, ..)) = Tool::ALL.iter().find(|(.., k)| *k == key.key) {
+            self.choose(*tool, cx);
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         let middle = self.bounds.center();
         let view = self.bounds.size.height;
         let pdf = self.is_pdf();
@@ -801,7 +904,14 @@ impl Viewer {
             "end" => self.go_to(self.pages.len().saturating_sub(1), cx),
             "+" | "=" => self.zoom_by(1.25, middle, cx),
             "-" => self.zoom_by(0.8, middle, cx),
-            "0" => self.zoom = None,
+            "0" => self.fit(),
+            "f" if !ctrl => self.fit(),
+            "1" => {
+                let by = 1. / self.scale();
+                self.zoom_by(by, middle, cx);
+            }
+            "e" if !ctrl => self.toggle_drawing(cx),
+            "enter" if self.crop.is_some() => self.apply_crop(cx),
             "z" if ctrl && key.modifiers.shift => self.redo(cx),
             "z" if ctrl => self.undo(cx),
             "y" if ctrl => self.redo(cx),
@@ -809,7 +919,8 @@ impl Viewer {
             "s" if ctrl => {
                 self.save(cx);
             }
-            "escape" if self.tool != Tool::Pan => self.tool = Tool::Pan,
+            "escape" if self.tool != Tool::Pan => self.choose(Tool::Pan, cx),
+            "escape" if self.find.is_some() => self.close_find(window, cx),
             _ => return,
         }
         self.clamp_scroll();
@@ -829,12 +940,12 @@ impl Viewer {
         let width = self.width / self.scale();
         let (color, tool) = (self.color, self.tool);
         self.drag = match (tool, spot) {
+            (Tool::Crop, _) => self.press_frame(self.spot_on(0, event.position)),
             (Tool::Pan, _) | (_, None) => Some(Drag::Pan(event.position)),
             (Tool::Eraser, _) => {
                 self.erase(event.position, cx);
                 Some(Drag::Erase)
             }
-            (Tool::Crop, Some((page, at))) => Some(Drag::Crop(page, at, at)),
             (Tool::Text, Some((page, at))) => {
                 self.write_at(page, at, window, cx);
                 // Else the press goes on to focus the page, and the box gets no keys.
@@ -843,17 +954,20 @@ impl Viewer {
             }
             (_, Some((page, at))) => {
                 let shape = match tool {
-                    Tool::Highlighter => Shape::Highlighter(vec![at]),
+                    Tool::Marker => Shape::Stroke(Brush::Marker, vec![at]),
+                    Tool::Brush => Shape::Stroke(Brush::Soft, vec![at]),
+                    Tool::Highlighter => Shape::Stroke(Brush::Highlighter, vec![at]),
                     Tool::Line => Shape::Line(at, at),
                     Tool::Arrow => Shape::Arrow(at, at),
                     Tool::Rect => Shape::Rect(at, at),
                     Tool::Ellipse => Shape::Ellipse(at, at),
-                    _ => Shape::Pen(vec![at]),
+                    _ => Shape::Stroke(Brush::Pen, vec![at]),
                 };
                 let mark = Mark {
                     shape,
                     color,
                     width,
+                    fill: self.fill,
                 };
                 self.marks.push((page, mark));
                 self.redo.clear();
@@ -863,9 +977,17 @@ impl Viewer {
         cx.notify();
     }
 
+    /// The other buttons move the document with any tool.
+    fn pan_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        if self.drag.is_none() {
+            self.drag = Some(Drag::Pan(event.position));
+        }
+    }
+
     fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(drag) = self.drag else { return };
-        if event.pressed_button != Some(MouseButton::Left) {
+        if event.pressed_button.is_none() {
             self.drag = None;
             return;
         }
@@ -881,9 +1003,9 @@ impl Viewer {
                     mark.extend(to);
                 }
             }
-            Drag::Crop(page, from, _) => {
-                let to = self.spot_on(page, event.position);
-                self.drag = Some(Drag::Crop(page, from, to));
+            Drag::Crop(hold, from, frame) => {
+                let to = self.spot_on(0, event.position);
+                self.drag_frame(hold, from, frame, to);
             }
             Drag::Erase => self.erase(event.position, cx),
         }
@@ -891,16 +1013,17 @@ impl Viewer {
     }
 
     fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(Drag::Crop(_, from, to)) = self.drag.take() {
-            self.crop(from, to, cx);
+        if let Some(Drag::Crop(..)) = self.drag.take() {
+            self.drop_frame();
         }
         cx.notify();
     }
 
     fn wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let delta = event.delta.pixel_delta(px(40.));
-        if event.modifiers.control {
-            let by = if delta.y > px(0.) { 1.15 } else { 1. / 1.15 };
+        // The wheel zooms a picture; a PDF is read down, and zoomed with Ctrl.
+        if event.modifiers.control || !self.is_pdf() {
+            let by = (f32::from(delta.y) * 0.0015).exp();
             self.zoom_by(by, event.position, cx);
         } else {
             self.scroll -= delta;
@@ -1025,22 +1148,7 @@ impl Viewer {
                 for (_, mark) in self.marks.iter().filter(|(p, _)| *p == i) {
                     paint_mark(mark, area.origin, scale, window);
                 }
-                if let Some(Drag::Crop(on, a, b)) = self.drag
-                    && on == i
-                {
-                    let corner = |s: Spot| area.origin + point(px(s.0 * scale), px(s.1 * scale));
-                    let (a, b) = (corner(a), corner(b));
-                    let cut = Bounds::from_corners(
-                        point(a.x.min(b.x), a.y.min(b.y)),
-                        point(a.x.max(b.x), a.y.max(b.y)),
-                    );
-                    window.paint_quad(fill(cut, theme::signal_wash()));
-                    window.paint_quad(gpui::outline(
-                        cut,
-                        theme::signal(),
-                        gpui::BorderStyle::Dashed,
-                    ));
-                }
+                self.paint_frame(area, scale, window);
             }
         });
     }
@@ -1060,13 +1168,8 @@ impl Viewer {
             Doc::Loading | Doc::Failed(_) => String::new(),
         };
         let unsaved = self.dirty().then(|| t!("qxp.editor.unsaved").into_owned());
-        let zoom = self
-            .ready()
-            .then(|| format!("{:.0} %", self.scale() * 100.))
-            .filter(|_| !self.is_pdf());
         [
             Some(place),
-            zoom,
             unsaved.filter(|_| self.status.is_empty()),
             Some(self.status.clone()),
         ]
@@ -1145,28 +1248,46 @@ impl Viewer {
                 },
             ),
             Self::tool(
+                "qxp-v-zoom-out",
+                Icon::Minus,
+                t!("qxp.viewer.zoom_out"),
+                false,
+                cx,
+                |this, _, cx| this.zoom_by(0.8, this.bounds.center(), cx),
+            ),
+            div()
+                .min_w(theme::scaled_px(44.))
+                .flex_none()
+                .text_center()
+                .text_size(theme::fs_12())
+                .child(format!("{:.0} %", self.scale() * 100.))
+                .into_any_element(),
+            Self::tool(
+                "qxp-v-zoom-in",
+                Icon::Plus,
+                t!("qxp.viewer.zoom_in"),
+                false,
+                cx,
+                |this, _, cx| this.zoom_by(1.25, this.bounds.center(), cx),
+            ),
+            Self::tool(
                 "qxp-v-fit",
                 Icon::Fullscreen,
                 t!("qxp.viewer.fit"),
                 self.zoom.is_none(),
                 cx,
                 |this, _, cx| {
-                    this.zoom = None;
+                    this.fit();
                     cx.notify();
                 },
             ),
             Self::tool(
                 "qxp-v-draw",
-                Icon::Rename,
+                Icon::DrawPen,
                 t!("qxp.viewer.draw"),
                 self.drawing,
                 cx,
-                |this, _, cx| {
-                    this.keep_writing(cx);
-                    this.drawing = !this.drawing;
-                    this.tool = if this.drawing { Tool::Pen } else { Tool::Pan };
-                    cx.notify();
-                },
+                |this, _, cx| this.toggle_drawing(cx),
             ),
             Self::tool(
                 "qxp-v-copy",
@@ -1177,6 +1298,11 @@ impl Viewer {
                 |this, _, cx| this.copy(cx),
             ),
         ];
+        if !roomy {
+            // Close keeps its place: the arrow keys and the wheel do what these do.
+            tools.remove(3);
+            tools.drain(..2);
+        }
         if pdf {
             tools.push(Self::tool(
                 "qxp-v-page",
@@ -1201,115 +1327,6 @@ impl Viewer {
         }
         row.children(tools).into_any_element()
     }
-
-    /// The drawing tools: what to draw with, its color and thickness.
-    #[expect(clippy::too_many_lines, reason = "one row of controls")]
-    fn render_drawing(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.drawing || !self.ready() {
-            return None;
-        }
-        let pdf = self.is_pdf();
-        let tools = Tool::ALL
-            .into_iter()
-            .filter(|t| !(pdf && *t == Tool::Crop))
-            .enumerate()
-            .map(|(i, tool)| {
-                Button::new(("qxp-v-tool", i), tool.name().into_owned())
-                    .selector(format!("qxp-v-{tool:?}"))
-                    .variant(if self.tool == tool {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::Subtle
-                    })
-                    .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-                        this.keep_writing(cx);
-                        this.tool = tool;
-                        cx.notify();
-                    }))
-                    .into_any_element()
-            })
-            .collect::<Vec<_>>();
-        let colors = COLORS.into_iter().enumerate().map(|(i, color)| {
-            div()
-                .id(("qxp-v-color", i))
-                .size(px(20.))
-                .flex_none()
-                .rounded(px(10.))
-                .border_2()
-                .border_color(if self.color == color {
-                    theme::signal()
-                } else {
-                    theme::line_strong()
-                })
-                .bg(paint_color(color, 1.))
-                .cursor_pointer()
-                .tooltip_below(t!("qxp.viewer.color").into_owned())
-                .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-                    this.color = color;
-                    cx.notify();
-                }))
-        });
-        let colors = colors.collect::<Vec<_>>();
-        let widths = WIDTHS.into_iter().enumerate().map(|(i, width)| {
-            div()
-                .id(("qxp-v-width", i))
-                .size(px(24.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(theme::r_4())
-                .cursor_pointer()
-                .when(self.width.total_cmp(&width).is_eq(), |d| {
-                    d.bg(theme::wash_strong())
-                })
-                .hover(|d| d.bg(theme::wash()))
-                .tooltip_below(t!("qxp.viewer.width").into_owned())
-                .child(
-                    div()
-                        .size(px(width + 3.))
-                        .rounded(px(width))
-                        .bg(theme::text()),
-                )
-                .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-                    this.width = width;
-                    cx.notify();
-                }))
-        });
-        let widths = widths.collect::<Vec<_>>();
-        Some(
-            div()
-                .flex()
-                .flex_none()
-                .flex_wrap()
-                .items_center()
-                .gap(theme::s_4())
-                .px(theme::s_12())
-                .py(theme::s_4())
-                .border_b_1()
-                .border_color(theme::line())
-                .children(tools)
-                .children(colors)
-                .children(widths)
-                .child(Self::tool(
-                    "qxp-v-undo",
-                    Icon::Undo,
-                    t!("menu.undo"),
-                    false,
-                    cx,
-                    |this, _, cx| this.undo(cx),
-                ))
-                .child(Self::tool(
-                    "qxp-v-redo",
-                    Icon::Redo,
-                    t!("qxp.editor.redo"),
-                    false,
-                    cx,
-                    |this, _, cx| this.redo(cx),
-                ))
-                .into_any_element(),
-        )
-    }
 }
 
 fn paint_color([r, g, b]: [u8; 3], a: f32) -> gpui::Rgba {
@@ -1324,28 +1341,31 @@ fn paint_color([r, g, b]: [u8; 3], a: f32) -> gpui::Rgba {
 
 fn paint_mark(mark: &Mark, origin: Point<Pixels>, scale: f32, window: &mut Window) {
     let outline = mark.outline();
+    let [r, g, b, _] = mark.color;
     let at = |s: Spot| origin + point(px(s.0 * scale), px(s.1 * scale));
-    let mut path = if outline.fill {
-        gpui::PathBuilder::fill()
-    } else {
-        gpui::PathBuilder::default().with_style(gpui::PathStyle::Stroke(gpui::StrokeOptions {
-            line_width: outline.width * scale,
-            line_cap: gpui::LineCap::Round,
-            line_join: gpui::LineJoin::Round,
-            ..gpui::StrokeOptions::default()
-        }))
-    };
-    for step in outline.steps {
-        match step {
-            Step::Move(a) => path.move_to(at(a)),
-            Step::Line(a) => path.line_to(at(a)),
-            Step::Curve(a, b, c) => path.cubic_bezier_to(at(c), at(a), at(b)),
-            Step::Close => path.close(),
+    for (width, solid) in outline.layers {
+        let mut path = if outline.fill {
+            gpui::PathBuilder::fill()
+        } else {
+            gpui::PathBuilder::default().with_style(gpui::PathStyle::Stroke(gpui::StrokeOptions {
+                line_width: width * scale,
+                line_cap: gpui::LineCap::Round,
+                line_join: gpui::LineJoin::Round,
+                ..gpui::StrokeOptions::default()
+            }))
+        };
+        for step in &outline.steps {
+            match *step {
+                Step::Move(a) => path.move_to(at(a)),
+                Step::Line(a) => path.line_to(at(a)),
+                Step::Curve(a, b, c) => path.cubic_bezier_to(at(c), at(a), at(b)),
+                Step::Close => path.close(),
+            }
         }
-    }
-    match path.build() {
-        Ok(path) => window.paint_path(path, paint_color(mark.color, outline.alpha)),
-        Err(err) => log::debug!("mark not painted: {err}"),
+        match path.build() {
+            Ok(path) => window.paint_path(path, paint_color([r, g, b], solid)),
+            Err(err) => log::debug!("mark not painted: {err}"),
+        }
     }
 }
 
@@ -1388,7 +1408,6 @@ impl Render for Viewer {
             .flex_col()
             .text_color(theme::text())
             .text_size(theme::fs_14())
-            .children(self.render_drawing(cx))
             .child(
                 div()
                     .id("qxp-viewer")
@@ -1405,9 +1424,14 @@ impl Render for Viewer {
                         }
                     })
                     .key_context("QxpViewer")
+                    .on_action(cx.listener(Self::open_find))
                     .track_focus(&self.focus)
                     .on_key_down(cx.listener(Self::key))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+                    .on_mouse_down(MouseButton::Middle, cx.listener(Self::pan_down))
+                    .on_mouse_down(MouseButton::Right, cx.listener(Self::pan_down))
+                    .on_mouse_up(MouseButton::Middle, cx.listener(Self::mouse_up))
+                    .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_up))
                     .on_mouse_move(cx.listener(Self::mouse_move))
                     .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
                     .on_scroll(cx.listener(Self::wheel))
@@ -1430,7 +1454,8 @@ impl Render for Viewer {
                             .text_color(theme::text_muted())
                             .child(text)
                     }))
-                    .children(writing),
+                    .children(writing)
+                    .children(self.render_dock(cx)),
             )
     }
 }

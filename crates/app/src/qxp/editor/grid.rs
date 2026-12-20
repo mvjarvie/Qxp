@@ -10,6 +10,7 @@ use gpui::{
 
 use super::super::family::Family;
 use super::super::markdown::columns;
+use super::bars::Seek;
 use super::layout::plain_run;
 use super::{BAR_W, Editor, PAD};
 use crate::qxp::has_extension;
@@ -527,6 +528,34 @@ impl Editor {
         cx.notify();
     }
 
+    /// Chooses the cell with `needle` nearest to the chosen one, the table going round.
+    pub(super) fn find_cell(&mut self, needle: &str, way: Seek) {
+        self.read_grid();
+        let columns = self.grid.widths.len();
+        let all = self.grid.rows() * columns;
+        let needle = needle.to_lowercase();
+        if needle.is_empty() || all == 0 {
+            return;
+        }
+        let here = self.grid.at.0 * columns + self.grid.at.1;
+        let found = (usize::from(way != Seek::Here)..=all)
+            .map(|step| match way {
+                Seek::Back => (here + all - step) % all,
+                Seek::Here | Seek::Next => (here + step) % all,
+            })
+            .map(|i| (i / columns, i % columns))
+            .find(|&(row, column)| self.cell_has(row, column, &needle));
+        if let Some(at) = found {
+            self.grid.at = at;
+            self.grid.follow = true;
+        }
+    }
+
+    /// `needle` in small letters.
+    fn cell_has(&self, row: usize, column: usize, needle: &str) -> bool {
+        self.cell_text(row, column).to_lowercase().contains(needle)
+    }
+
     /// Draws the rows and columns in sight.
     pub(super) fn paint_grid(
         &mut self,
@@ -598,6 +627,7 @@ impl Editor {
     fn draw_row(&self, row: usize, window: &mut Window, cx: &mut App) {
         let bounds = self.bounds;
         let focused = self.focus.is_focused(window) || self.grid.editing();
+        let needle = self.needle.as_deref().unwrap_or_default().to_lowercase();
         for column in 0..self.grid.widths.len() {
             let cell = self.cell_bounds(row, column);
             if cell.right() < px(0.) || cell.left() > bounds.size.width {
@@ -614,6 +644,9 @@ impl Editor {
                 size(px(1.), area.size.height),
             );
             window.paint_quad(fill(line, theme::line()));
+            if !needle.is_empty() && self.cell_has(row, column, &needle) {
+                window.paint_quad(fill(area, theme::found_wash()));
+            }
             if self.grid.at == (row, column) {
                 window.paint_quad(fill(area, theme::signal_wash()));
                 let edge = if focused {

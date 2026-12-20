@@ -7,6 +7,7 @@ use gpui::{
 };
 use rust_i18n::t;
 
+use super::super::bar::{self, small_tool};
 use super::super::family::Family;
 use super::super::markdown;
 use super::run::State;
@@ -18,6 +19,14 @@ use crate::settings::{QxpOnClose, Settings};
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme;
 use crate::workspace::TooltipBelowExt as _;
+
+/// Where the search goes on from: what is chosen (also looked at), after it or before it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Seek {
+    Here,
+    Next,
+    Back,
+}
 
 type Look = fn(gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div>;
 
@@ -226,22 +235,6 @@ impl Editor {
                     .into_iter()
                     .flatten(),
             )
-            .when(self.format.is_some() && !self.grid_shown(), |d| {
-                d.child(Self::tool(
-                    "qxp-find",
-                    Icon::Search,
-                    t!("qxp.editor.find"),
-                    matches!(self.strip, Some(Strip::Find { .. })),
-                    cx,
-                    |this, window, cx| {
-                        if this.strip.is_some() {
-                            this.close_strip(window, cx);
-                        } else {
-                            this.open_find(&Find, window, cx);
-                        }
-                    },
-                ))
-            })
             .when(saves, |d| {
                 d.child(Self::tool(
                     "qxp-save",
@@ -308,8 +301,12 @@ impl Editor {
         }
     }
 
-    fn open_find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.grid_shown() && self.format.is_some() {
+    pub(crate) const fn searchable(&self) -> bool {
+        self.format.is_some()
+    }
+
+    pub(crate) fn open_find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
+        if self.searchable() {
             self.open_search(false, window, cx);
         }
     }
@@ -371,9 +368,9 @@ impl Editor {
             // What is typed is looked for from where the last match starts.
             InputEvent::Changed => {
                 self.needle = Some(input.read(cx).text().to_owned());
-                self.search(self.buffer.selection().start, false, cx);
+                self.search(Seek::Here, cx);
             }
-            InputEvent::Confirm => self.search(self.buffer.selection().end, false, cx),
+            InputEvent::Confirm => self.search(Seek::Next, cx),
             InputEvent::Cancel => self.close_strip(window, cx),
         }
     }
@@ -392,8 +389,20 @@ impl Editor {
         }
     }
 
-    fn search(&mut self, from: usize, back: bool, cx: &mut Context<Self>) {
+    fn search(&mut self, way: Seek, cx: &mut Context<Self>) {
         let Some(needle) = &self.needle else { return };
+        if self.grid_shown() {
+            let needle = needle.clone();
+            self.find_cell(&needle, way);
+            cx.notify();
+            return;
+        }
+        let at = self.buffer.selection();
+        let (from, back) = match way {
+            Seek::Here => (at.start, false),
+            Seek::Next => (at.end, false),
+            Seek::Back => (at.start, true),
+        };
         if let Some(found) = self.buffer.find(needle, from, back) {
             self.buffer.one_caret();
             self.buffer.select(found);
@@ -404,11 +413,11 @@ impl Editor {
     }
 
     fn find_next(&mut self, _: &FindNext, _: &mut Window, cx: &mut Context<Self>) {
-        self.search(self.buffer.selection().end, false, cx);
+        self.search(Seek::Next, cx);
     }
 
     fn find_previous(&mut self, _: &FindPrevious, _: &mut Window, cx: &mut Context<Self>) {
-        self.search(self.buffer.selection().start, true, cx);
+        self.search(Seek::Back, cx);
     }
 
     /// What to write in place of the matches.
@@ -432,7 +441,7 @@ impl Editor {
             self.buffer.insert(&new);
             self.edited(cx);
         }
-        self.search(self.buffer.selection().end, false, cx);
+        self.search(Seek::Next, cx);
     }
 
     fn replace_all(&mut self, cx: &mut Context<Self>) {
@@ -506,75 +515,124 @@ impl Editor {
         last.2
     }
 
-    fn render_strip(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let strip = self.strip.as_ref()?;
-        let row = div()
-            .flex()
-            .flex_none()
-            .flex_wrap()
-            .items_center()
-            .gap(theme::s_4())
-            .px(theme::s_12())
-            .py(theme::s_4())
-            .border_b_1()
-            .border_color(theme::line());
-        let boxed = |input: &Entity<TextInput>, cx: &App| {
-            div()
-                .w(theme::scaled_px(220.))
-                .child(field(input, window, cx))
-        };
-        let (find, replace, filter) = match strip {
-            Strip::Go { input, .. } => return Some(row.child(boxed(input, cx)).into_any_element()),
+    /// The search (or the line to go to) in the place of the path, in the window's bar.
+    pub(crate) fn render_search(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (input, finding) = match self.strip.as_ref()? {
+            Strip::Go { input, .. } => (input, None),
             Strip::Find {
                 find,
                 replace,
                 filter,
                 ..
-            } => (find, replace, *filter),
+            } => (find, Some((replace.is_some(), *filter))),
         };
-        let count = self.count_found();
-        let row = row
-            .child(boxed(find, cx))
-            .child(
-                div()
-                    .min_w(theme::scaled_px(28.))
-                    .text_size(theme::fs_12())
-                    .text_color(theme::text_muted())
-                    .child(count.to_string()),
-            )
-            .child(Self::tool(
-                "qxp-previous",
-                Icon::ArrowLeft,
-                t!("qxp.editor.previous"),
-                false,
-                cx,
-                |this, window, cx| this.find_previous(&FindPrevious, window, cx),
-            ))
-            .child(Self::tool(
-                "qxp-next",
-                Icon::ArrowRight,
-                t!("qxp.editor.next"),
-                false,
-                cx,
-                |this, window, cx| this.find_next(&FindNext, window, cx),
-            ))
-            .child(Self::tool(
-                "qxp-filter",
-                Icon::ViewList,
-                t!("qxp.editor.filter"),
-                filter,
-                cx,
-                |this, _, cx| {
-                    if let Some(Strip::Find { filter, .. }) = &mut this.strip {
-                        *filter = !*filter;
-                    }
-                    this.follow = true;
-                    cx.notify();
-                },
-            ));
-        let row = match replace {
-            Some(input) => row
-                .child(boxed(input, cx))
+        let mut tools = Vec::new();
+        if let Some((replacing, filter)) = finding {
+            let typed = !input.read(cx).text().is_empty();
+            if typed {
+                tools.push(bar::found(self.count_found().to_string()));
+            }
+            tools.push(
+                small_tool(
+                    "qxp-previous",
+                    Icon::ArrowLeft,
+                    t!("qxp.editor.previous"),
+                    false,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.find_previous(&FindPrevious, window, cx);
+                }))
+                .into_any_element(),
+            );
+            tools.push(
+                small_tool("qxp-next", Icon::ArrowRight, t!("qxp.editor.next"), false)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.find_next(&FindNext, window, cx);
+                    }))
+                    .into_any_element(),
+            );
+            if !self.grid_shown() {
+                tools.push(
+                    small_tool(
+                        "qxp-filter",
+                        Icon::ViewList,
+                        t!("qxp.editor.filter"),
+                        filter,
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        if let Some(Strip::Find { filter, .. }) = &mut this.strip {
+                            *filter = !*filter;
+                        }
+                        this.follow = true;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                );
+                if self.editable() {
+                    tools.push(
+                        small_tool(
+                            "qxp-open-replace",
+                            Icon::Rename,
+                            t!("qxp.editor.replace"),
+                            replacing,
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.open_replace(&Replace, window, cx);
+                        }))
+                        .into_any_element(),
+                    );
+                }
+            }
+        }
+        tools.push(
+            small_tool("qxp-close-find", Icon::Close, t!("qxp.editor.close"), false)
+                .on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| this.close_strip(window, cx)),
+                )
+                .into_any_element(),
+        );
+        Some(
+            bar::search_box(input, tools, window, cx)
+                // Out of the editor, its keys go on working from here.
+                .key_context("QxpEditor")
+                .on_action(cx.listener(Self::open_find))
+                .on_action(cx.listener(Self::open_replace))
+                .on_action(cx.listener(Self::go_to_line))
+                .on_action(cx.listener(Self::find_next))
+                .on_action(cx.listener(Self::find_previous))
+                .into_any_element(),
+        )
+    }
+
+    /// What to write in place of the matches, under the bar.
+    fn render_replace(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Some(Strip::Find {
+            replace: Some(input),
+            ..
+        }) = &self.strip
+        else {
+            return None;
+        };
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .flex_wrap()
+                .items_center()
+                .gap(theme::s_4())
+                .px(theme::s_12())
+                .py(theme::s_4())
+                .border_b_1()
+                .border_color(theme::line())
+                .child(
+                    div()
+                        .w(theme::scaled_px(220.))
+                        .child(field(input, window, cx)),
+                )
                 .child(
                     Button::new("qxp-replace", t!("qxp.editor.replace").into_owned())
                         .variant(ButtonVariant::Subtle)
@@ -584,27 +642,7 @@ impl Editor {
                     Button::new("qxp-replace-all", t!("qxp.editor.replace_all").into_owned())
                         .variant(ButtonVariant::Subtle)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.replace_all(cx))),
-                ),
-            None if self.editable() => row.child(Self::tool(
-                "qxp-open-replace",
-                Icon::Rename,
-                t!("qxp.editor.replace"),
-                false,
-                cx,
-                |this, window, cx| this.open_replace(&Replace, window, cx),
-            )),
-            None => row,
-        };
-        Some(
-            row.child(div().flex_1())
-                .child(Self::tool(
-                    "qxp-close-find",
-                    Icon::Close,
-                    t!("qxp.editor.close"),
-                    false,
-                    cx,
-                    Self::close_strip,
-                ))
+                )
                 .into_any_element(),
         )
     }
@@ -938,7 +976,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::toggle_fold))
             .on_action(cx.listener(Self::toggle_view))
             .on_action(cx.listener(Self::run_script))
-            .children(self.render_strip(window, cx))
+            .children(self.render_replace(window, cx))
             .child(
                 div()
                     .flex_1()

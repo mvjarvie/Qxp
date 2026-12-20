@@ -119,6 +119,9 @@ pub(crate) fn bind_keys(cx: &mut gpui::App) {
     cx.bind_keys([
         KeyBinding::new("f4", EditFile, Some("Explorer")),
         KeyBinding::new("ctrl-f", Find, EDITOR),
+        KeyBinding::new("ctrl-f", Find, Some("QxpViewer")),
+        KeyBinding::new("f3", FindNext, Some("QxpViewer")),
+        KeyBinding::new("shift-f3", FindPrevious, Some("QxpViewer")),
         KeyBinding::new("f3", FindNext, EDITOR),
         KeyBinding::new("shift-f3", FindPrevious, EDITOR),
         KeyBinding::new("ctrl-/", Comment, EDITOR),
