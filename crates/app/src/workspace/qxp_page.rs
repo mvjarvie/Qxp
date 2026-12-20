@@ -11,6 +11,7 @@ use super::pages::Owner;
 use crate::components::{Button, Dialog, DialogButtons};
 use crate::qxp::EditFile;
 use crate::qxp::editor::{Editor, OpenFile};
+use crate::qxp::viewer::{self, Viewer};
 use crate::settings::QxpOnClose;
 use crate::theme;
 
@@ -23,17 +24,82 @@ pub(crate) struct Unsaved {
     focus: gpui::FocusHandle,
 }
 
+/// What shows the file: text to edit, or a picture or PDF.
+#[derive(Clone)]
+pub(crate) enum DocView {
+    Text(gpui::Entity<Editor>),
+    Sheet(gpui::Entity<Viewer>),
+}
+
+impl DocView {
+    fn path(&self, cx: &App) -> PathBuf {
+        match self {
+            Self::Text(e) => e.read(cx).path.clone(),
+            Self::Sheet(v) => v.read(cx).path.clone(),
+        }
+    }
+
+    fn dirty(&self, cx: &App) -> bool {
+        match self {
+            Self::Text(e) => e.read(cx).dirty(),
+            Self::Sheet(v) => v.read(cx).dirty(),
+        }
+    }
+
+    fn focus_handle(&self, cx: &App) -> gpui::FocusHandle {
+        match self {
+            Self::Text(e) => e.focus_handle(cx),
+            Self::Sheet(v) => v.focus_handle(cx),
+        }
+    }
+
+    /// False: it wasn't saved (changed outside, or it can't be written).
+    fn save_unasked(&self, cx: &mut App) -> bool {
+        match self {
+            Self::Text(e) => e.update(cx, Editor::save_unasked),
+            Self::Sheet(v) => v.update(cx, Viewer::save),
+        }
+    }
+
+    /// "Save" was asked for.
+    fn save(&self, cx: &mut App) -> bool {
+        match self {
+            Self::Text(e) => e.update(cx, |e, cx| {
+                // A change made outside refuses once; "Save" asked for it, so write over it.
+                if !e.save_unasked(cx) {
+                    e.save(cx);
+                    e.save(cx);
+                }
+                !e.dirty()
+            }),
+            Self::Sheet(v) => v.update(cx, Viewer::save),
+        }
+    }
+
+    fn discard(&self, cx: &mut App) {
+        match self {
+            Self::Text(e) => e.update(cx, |e, _| e.discard()),
+            Self::Sheet(v) => v.update(cx, |v, _| v.discard()),
+        }
+    }
+}
+
 pub(crate) struct EditorPage {
-    /// The file's name, for the tab and the title row.
-    name: String,
-    pub(crate) view: gpui::Entity<Editor>,
+    pub(crate) view: DocView,
     pub(crate) owner: Owner,
+    /// The file's name, for the tab: another picture of the folder may take the first's place.
+    name: std::rc::Rc<std::cell::RefCell<String>>,
 }
 
 impl EditorPage {
     pub(crate) fn name(&self) -> String {
-        self.name.clone()
+        self.name.borrow().clone()
     }
+}
+
+fn name_of(path: &std::path::Path) -> String {
+    path.file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
 }
 
 impl Workspace {
@@ -49,29 +115,36 @@ impl Workspace {
     }
 
     pub(crate) fn edit_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let open = self
-            .pages
-            .editors
-            .iter()
-            .find(|p| p.view.read(cx).path == path);
+        let open = self.pages.editors.iter().find(|p| p.view.path(cx) == path);
         let existing = open.map(|p| p.owner.clone());
         if self.go_to_page(existing.as_ref(), window, cx) {
             self.focus_editor(window, cx);
             return;
         }
-        let name = path
-            .file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        let view = cx.new(|cx| Editor::new(path, cx));
-        cx.observe(&view, |_, _, cx| cx.notify()).detach();
-        // A link to another document was followed.
-        cx.subscribe_in(&view, window, |this, _, open: &OpenFile, window, cx| {
-            this.edit_file(open.0.clone(), window, cx);
-        })
-        .detach();
+        let name = std::rc::Rc::new(std::cell::RefCell::new(name_of(&path)));
+        let view = if viewer::shows(&path) {
+            let shell = std::sync::Arc::clone(&self.active_view().read(cx).services.shell);
+            let view = cx.new(|cx| Viewer::new(path, shell, cx));
+            let shown = std::rc::Rc::clone(&name);
+            cx.observe(&view, move |_, view, cx| {
+                *shown.borrow_mut() = name_of(&view.read(cx).path);
+                cx.notify();
+            })
+            .detach();
+            DocView::Sheet(view)
+        } else {
+            let view = cx.new(|cx| Editor::new(path, cx));
+            cx.observe(&view, |_, _, cx| cx.notify()).detach();
+            // A link to another document was followed.
+            cx.subscribe_in(&view, window, |this, _, open: &OpenFile, window, cx| {
+                this.edit_file(open.0.clone(), window, cx);
+            })
+            .detach();
+            DocView::Text(view)
+        };
         self.open_page_tab(window, cx);
         let owner = self.owner_here(true, cx);
-        self.pages.editors.push(EditorPage { name, view, owner });
+        self.pages.editors.push(EditorPage { view, owner, name });
         self.focus_editor(window, cx);
         cx.notify();
     }
@@ -105,7 +178,7 @@ impl Workspace {
                 // Navigated away: deferred, as nothing may be updated while painting.
                 let view = p.view.clone();
                 cx.defer(move |cx| {
-                    view.update(cx, Editor::save_unasked);
+                    view.save_unasked(cx);
                 });
             }
             alive
@@ -131,15 +204,16 @@ impl Workspace {
             .pages
             .editors
             .iter()
-            .filter(|p| views.contains(&p.owner.view) && p.view.read(cx).dirty())
+            .filter(|p| views.contains(&p.owner.view) && p.view.dirty(cx))
             .map(|p| (p.owner.view, p.view.clone()))
             .collect();
         for (view, editor) in unsaved {
             let ask = match mode {
-                QxpOnClose::Keep => false,
+                // What is drawn on a picture has no draft to be kept in.
+                QxpOnClose::Keep => matches!(editor, DocView::Sheet(_)),
                 QxpOnClose::Ask => true,
                 // Changed outside, or it can't be written: the user decides.
-                QxpOnClose::Save => !editor.update(cx, Editor::save_unasked),
+                QxpOnClose::Save => !editor.save_unasked(cx),
             };
             if ask {
                 // One question at a time: the other tabs stay open.
@@ -167,19 +241,12 @@ impl Workspace {
             self.focus_editor(window, cx);
             return;
         };
-        let done = editor.update(cx, |e, cx| {
-            if save {
-                // A change made outside refuses once; "Save" asked for it, so write over it.
-                if !e.save_unasked(cx) {
-                    e.save(cx);
-                    e.save(cx);
-                }
-                !e.dirty()
-            } else {
-                e.discard();
-                true
-            }
-        });
+        let done = if save {
+            editor.save(cx)
+        } else {
+            editor.discard(cx);
+            true
+        };
         let tab = self
             .tabs
             .iter()
@@ -292,8 +359,17 @@ impl Workspace {
                 }),
             ))
             .into_any_element();
-        let tools = page.view.update(cx, |e, cx| e.render_tools(window, cx));
-        let file = page.view.read(cx).path.clone();
+        let (tools, shown) = match &page.view {
+            DocView::Text(e) => (
+                e.update(cx, |e, cx| e.render_tools(window, cx)),
+                e.clone().into_any_element(),
+            ),
+            DocView::Sheet(v) => (
+                v.update(cx, |v, cx| v.render_tools(window, cx)),
+                v.clone().into_any_element(),
+            ),
+        };
+        let file = page.view.path(cx);
         let row = under.update(cx, |e, cx| {
             e.render_editor_path_row(file, back, tools, trailing, window, cx)
         });
@@ -318,7 +394,7 @@ impl Workspace {
                         .shadow(theme::elev_2())
                         .overflow_hidden()
                         .child(row)
-                        .child(div().flex_1().min_h_0().child(page.view.clone())),
+                        .child(div().flex_1().min_h_0().child(shown)),
                 )
                 .into_any_element(),
         )

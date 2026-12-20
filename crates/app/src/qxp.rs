@@ -7,6 +7,8 @@ pub(crate) mod editor;
 mod family;
 mod highlight;
 mod markdown;
+mod marks;
+pub(crate) mod viewer;
 
 gpui::actions!(qxp, [EditFile]);
 
@@ -29,6 +31,12 @@ pub(crate) fn setting<T: Default>(
 /// a picture: "Edit" in their menu, or F4.
 pub(crate) fn opens_in_editor(path: &std::path::Path, cx: &gpui::App) -> bool {
     cx.has_global::<OpenDocuments>() && setting(cx, |s| s.qxp_editor) && is_text_name(path)
+        || opens_in_viewer(path, cx)
+}
+
+/// Pictures and PDFs, which open in a tab too.
+pub(crate) fn opens_in_viewer(path: &std::path::Path, cx: &gpui::App) -> bool {
+    cx.has_global::<OpenDocuments>() && setting(cx, |s| s.qxp_viewer) && viewer::shows(path)
 }
 
 /// "Edit" in a file's menu: every text file, the ones a double click runs too.
@@ -37,7 +45,7 @@ pub(crate) fn offers_edit(path: &std::path::Path, cx: &gpui::App) -> bool {
 }
 
 pub(crate) fn can_edit(path: &std::path::Path) -> bool {
-    is_text_name(path) || has_extension(path, RUNS)
+    is_text_name(path) || has_extension(path, RUNS) || viewer::shows(path)
 }
 
 pub(crate) fn has_extension(path: &std::path::Path, list: &[&str]) -> bool {
@@ -158,10 +166,12 @@ mod tests {
         ] {
             assert!(!is_text_name(std::path::Path::new(name)), "{name}");
         }
-        for name in ["a.py", "a.js", "a.ps1", "a.bat", "a.svg", "a.txt", ".env"] {
+        for name in [
+            "a.py", "a.js", "a.ps1", "a.bat", "a.svg", "a.txt", ".env", "a.png", "a.pdf",
+        ] {
             assert!(can_edit(std::path::Path::new(name)), "{name}");
         }
-        for name in ["a.exe", "a.com", "a.png", "a.pdf"] {
+        for name in ["a.exe", "a.com", "a.mp4", "a.docx"] {
             assert!(!can_edit(std::path::Path::new(name)), "{name}");
         }
     }

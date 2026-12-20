@@ -95,3 +95,14 @@ pub(super) fn raw(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
         switch("qxp-pretty", !p.s.qxp_raw, |st| st.qxp_raw = !st.qxp_raw),
     )
 }
+
+pub(super) fn viewer(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
+    card(
+        Icon::Image,
+        t!("qxp.settings.viewer"),
+        Some(t!("qxp.settings.viewer_desc")),
+        switch("qxp-viewer-on", p.s.qxp_viewer, |st| {
+            st.qxp_viewer = !st.qxp_viewer;
+        }),
+    )
+}

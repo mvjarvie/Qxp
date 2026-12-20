@@ -5,7 +5,7 @@ use gpui::{
     size,
 };
 
-use super::super::display::Block;
+use super::super::display::{Act, Block, Ink};
 use super::super::family::Family;
 use super::layout::{Row, Shown, plain_run};
 use super::{BAR_W, Editor, PAD, TOOLS_H, TOOLS_W};
@@ -167,6 +167,7 @@ impl Editor {
                 let width = s.layout.width().max(px(self.sizes.cell * 2.));
                 window.paint_underline(point(s.x, top + height - px(4.)), width, &style);
             }
+            self.paint_box(s, top, height, window);
             for &(at, caret) in &carets {
                 if focused && at == s.row {
                     let area = Bounds::new(
@@ -175,6 +176,42 @@ impl Editor {
                     );
                     window.paint_quad(fill(area, theme::text()));
                 }
+            }
+        }
+    }
+
+    /// A task's box, in the room its line leaves for it.
+    fn paint_box(&self, s: &Shown, top: Pixels, height: Pixels, window: &mut Window) {
+        let row = &self.layout.rows[s.row];
+        let seg = s.line.segs.iter().find(|seg| seg.act == Act::Check);
+        let Some(seg) = seg.filter(|_| row.first) else {
+            return;
+        };
+        let side = px(f32::from(self.sizes.font) * 1.05);
+        let x = s.x + s.layout.x_for_index(seg.disp.start);
+        let area = Bounds::new(point(x, top + (height - side) / 2.), size(side, side));
+        let ticked = seg.look.ink == Ink::Accent;
+        let (inside, edge) = if ticked {
+            (theme::signal(), theme::signal())
+        } else {
+            (theme::clear(), theme::text_subtle())
+        };
+        window.paint_quad(gpui::quad(
+            area,
+            theme::r_4(),
+            inside,
+            px(1.5),
+            edge,
+            gpui::BorderStyle::Solid,
+        ));
+        if ticked {
+            let at = |x: f32, y: f32| area.origin + point(side * x, side * y);
+            let mut path = gpui::PathBuilder::stroke(px(1.8));
+            path.move_to(at(0.24, 0.52));
+            path.line_to(at(0.43, 0.7));
+            path.line_to(at(0.76, 0.32));
+            if let Ok(path) = path.build() {
+                window.paint_path(path, theme::on_signal());
             }
         }
     }

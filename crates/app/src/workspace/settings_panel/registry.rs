@@ -1406,6 +1406,14 @@ pub(super) static ROWS: &[Row] = &[
     .words(&["editor", "text"])
     .holds(on_off!(qxp_editor)),
     Row::new(
+        (P::Qxp, G::Editor, 15),
+        "qxp-viewer-on",
+        "qxp.settings.viewer",
+        editor::viewer,
+    )
+    .words(&["image", "picture", "pdf", "viewer"])
+    .holds(on_off!(qxp_viewer)),
+    Row::new(
         (P::Qxp, G::Editor, 20),
         "qxp-on-close",
         "qxp.settings.on_close",

@@ -264,22 +264,19 @@ pub(crate) fn line(source: &str, part: &Part, reveal: bool) -> Line {
     let mut from = 0;
     let mut look = Look::default();
     if let Some(item) = list_mark(rest) {
-        out.push(source, 0..indent, look);
+        // A space of prose is narrow: wider, so the levels are told apart.
+        out.put(0..indent, &" ".repeat(indent * 3), look, Act::None);
         from = indent + item;
         let bullet = !rest.starts_with(|c: char| c.is_ascii_digit());
         let after = &source[from..];
         let ticked = after.starts_with("[x] ") || after.starts_with("[X] ");
         if bullet && (ticked || after.starts_with("[ ] ")) {
-            let (shown, ink) = if ticked {
-                ("\u{2611}  ", Ink::Accent)
-            } else {
-                ("\u{2610}  ", Ink::Muted)
-            };
+            // The room its box is painted in (`editor/paint.rs`), the accent saying it is ticked.
             let tick = Look {
-                ink,
+                ink: if ticked { Ink::Accent } else { Ink::Muted },
                 ..Look::default()
             };
-            mark(&mut out, indent..from + 4, shown, tick, Act::Check);
+            mark(&mut out, indent..from + 4, "      ", tick, Act::Check);
             from += 4;
             if ticked {
                 look = Look {
@@ -590,7 +587,7 @@ mod tests {
             ("2 * 3 * 4", "2 * 3 * 4"),
             ("snake_case_name", "snake_case_name"),
             ("- uno", "\u{2022}  uno"),
-            ("- [x] hecho", "\u{2611}  hecho"),
+            ("- [x] hecho", "      hecho"),
             ("1. dos", "1. dos"),
             ("> cita", "   cita"),
             ("**sin cerrar", "**sin cerrar"),
