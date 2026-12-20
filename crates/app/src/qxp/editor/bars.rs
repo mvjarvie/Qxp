@@ -490,7 +490,22 @@ impl Editor {
         cx.notify();
     }
 
-    #[expect(clippy::too_many_lines, reason = "one row of controls")]
+    /// How many matches there are: all of the text is read once for each change.
+    fn count_found(&self) -> usize {
+        let needle = self.needle.as_deref().unwrap_or_default();
+        let mut last = self.count.borrow_mut();
+        let rev = self.buffer.rev();
+        if last.0 != rev || last.1 != needle {
+            let all = 0..self.buffer.text().len();
+            *last = (
+                rev,
+                needle.to_owned(),
+                self.buffer.matches(needle, all).len(),
+            );
+        }
+        last.2
+    }
+
     fn render_strip(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let strip = self.strip.as_ref()?;
         let row = div()
@@ -517,11 +532,7 @@ impl Editor {
                 ..
             } => (find, replace, *filter),
         };
-        let count = self.needle.as_deref().map_or(0, |needle| {
-            self.buffer
-                .matches(needle, 0..self.buffer.text().len())
-                .len()
-        });
+        let count = self.count_found();
         let row = row
             .child(boxed(find, cx))
             .child(
@@ -829,7 +840,7 @@ impl Editor {
             ))
             .child(tool(
                 "qxp-t",
-                "\u{2611}",
+                "\u{2610}",
                 t!("qxp.format.task"),
                 |d| d,
                 |e, cx| e.prefix_lines("- [ ] ", cx),

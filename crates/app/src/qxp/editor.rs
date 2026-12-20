@@ -175,6 +175,8 @@ pub(crate) struct Editor {
     strip: Option<Strip>,
     /// What is searched for.
     needle: Option<String>,
+    /// How many times it is in the text, of the revision and the search it was counted for.
+    count: std::cell::RefCell<(u64, String, usize)>,
     /// The list of headings is open.
     contents: bool,
     grid: grid::Grid,
@@ -317,6 +319,7 @@ impl Editor {
             tools_at: None,
             strip: None,
             needle: None,
+            count: std::cell::RefCell::default(),
             contents: false,
             grid: grid::Grid::default(),
             run: None,
@@ -1261,7 +1264,7 @@ impl Editor {
         } else {
             self.scroll_by(x, y);
         }
-        // Scrolled back by hand: the log's end is let go, and taken again at the bottom.
+        // Scrolled back by hand: the log's end is let go.
         if self.family == Family::Log && y > px(0.) {
             self.tail = false;
         }

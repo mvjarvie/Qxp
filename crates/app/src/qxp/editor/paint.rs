@@ -28,7 +28,7 @@ impl Editor {
         }
         self.bounds = bounds;
         self.relayout(window, cx);
-        if std::mem::take(&mut self.to_end) {
+        if std::mem::take(&mut self.to_end) || self.tail {
             self.scroll_to_end();
         }
         if std::mem::take(&mut self.follow) {
