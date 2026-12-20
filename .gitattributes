@@ -2,3 +2,5 @@
 *.png binary
 *.ico binary
 crates/app/assets/brand/* merge=ours
+# README propio: al fusionar Arke gana el nuestro
+README.md merge=ours
