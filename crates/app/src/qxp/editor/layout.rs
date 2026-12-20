@@ -347,7 +347,10 @@ impl Editor {
         self.read_text();
         self.sizes = sizes;
         let digits = self.layout.lines.len().max(99).to_string().len();
-        let numbers = !self.family.prose() && setting(cx, |s| s.qxp_code_numbers);
+        // Not on what a script printed, which is no file.
+        let numbers = !self.family.prose()
+            && !self.path.as_os_str().is_empty()
+            && setting(cx, |s| s.qxp_code_numbers);
         self.numbers = if numbers {
             digits as f32 * sizes.cell + PAD
         } else {

@@ -561,6 +561,17 @@ mod tests {
         assert!(through[1] > 100 && through[1] < 200, "{through:?}");
     }
 
+    #[test]
+    fn text_is_drawn_where_it_was_written() {
+        let base = RgbaImage::from_pixel(200, 60, image::Rgba([255; 4]));
+        let mut text = mark(Shape::Text((10., 10.), "Año".to_owned()));
+        text.width = 30.;
+        let (left, top, right, bottom) = text.bounds();
+        assert!(left >= 10. && top >= 10. && right < 90. && bottom < 55.);
+        let out = draw_on(&base, &[&text]);
+        assert!(out.pixels().any(|p| p.0 == [255, 0, 0, 255]));
+    }
+
     /// A page of 200 by 100, turned a quarter.
     fn pdf() -> Vec<u8> {
         let mut doc = Document::with_version("1.4");

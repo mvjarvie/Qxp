@@ -7,6 +7,8 @@ use std::sync::LazyLock;
 use gpui::Hsla;
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
 
+use super::has_extension;
+use super::powershell::{self, Inside};
 use crate::theme;
 
 static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_no_newlines);
@@ -62,7 +64,7 @@ pub(crate) fn syntax_for(path: &Path, first_line: &str) -> Option<&'static Synta
 }
 
 /// The line comment of a syntax, for Ctrl+/.
-pub(crate) fn line_comment(syntax: &str) -> Option<&'static str> {
+fn line_comment(syntax: &str) -> Option<&'static str> {
     Some(match syntax {
         "Rust" | "C" | "C++" | "C#" | "Java" | "JavaScript" | "TypeScript" | "TypeScriptReact"
         | "Go" | "Swift" | "Kotlin" | "Dart" | "PHP" | "Scala" | "Objective-C" | "Groovy"
@@ -95,15 +97,45 @@ pub(crate) fn line_comment(syntax: &str) -> Option<&'static str> {
 
 type Spans = Vec<(Range<usize>, Kind)>;
 
+/// What tells the pieces of a line apart.
+#[derive(Clone)]
+enum Engine {
+    Syntect(&'static SyntaxReference),
+    PowerShell,
+}
+
+/// How a line ended, for the next one.
+#[derive(Clone)]
+enum End {
+    Syntect(ParseState, ScopeStack),
+    PowerShell(Inside),
+}
+
 /// Parses lines in order, keeping where each one ended so an edit only redoes what follows it.
 pub(crate) struct Highlighter {
-    pub(crate) syntax: &'static SyntaxReference,
-    lines: Vec<(ParseState, ScopeStack, Spans)>,
+    engine: Engine,
+    lines: Vec<(End, Spans)>,
     kinds: Vec<(Scope, Kind)>,
 }
 
 impl Highlighter {
-    pub(crate) fn new(syntax: &'static SyntaxReference) -> Self {
+    /// For a file, by its name or first line. `None` for plain text.
+    pub(crate) fn of(path: &Path, first_line: &str) -> Option<Self> {
+        if has_extension(path, &["ps1", "psm1", "psd1"]) {
+            return Some(Self::new(Engine::PowerShell));
+        }
+        syntax_for(path, first_line).map(|s| Self::new(Engine::Syntect(s)))
+    }
+
+    /// The line comment, for Ctrl+/.
+    pub(crate) fn comment(&self) -> Option<&'static str> {
+        match self.engine {
+            Engine::Syntect(syntax) => line_comment(&syntax.name),
+            Engine::PowerShell => Some("#"),
+        }
+    }
+
+    fn new(engine: Engine) -> Self {
         // The first that a scope starts with wins.
         let kinds = [
             ("comment", Kind::Comment),
@@ -131,7 +163,7 @@ impl Highlighter {
         .filter_map(|(scope, kind)| Some((Scope::new(scope).ok()?, kind)))
         .collect();
         Self {
-            syntax,
+            engine,
             lines: Vec::new(),
             kinds,
         }
@@ -160,9 +192,22 @@ impl Highlighter {
     ) -> &[(Range<usize>, Kind)] {
         while self.lines.len() <= row.min(lines.len().saturating_sub(1)) {
             let line = &text[lines[self.lines.len()].clone()];
-            let (mut state, mut stack) = match self.lines.last() {
-                Some((state, stack, _)) => (state.clone(), stack.clone()),
-                None => (ParseState::new(self.syntax), ScopeStack::new()),
+            let last = self.lines.last().map(|(end, _)| end.clone());
+            let syntax = match self.engine {
+                Engine::PowerShell => {
+                    let mut inside = match last {
+                        Some(End::PowerShell(inside)) => inside,
+                        _ => Inside::default(),
+                    };
+                    let spans = powershell::spans(line, &mut inside);
+                    self.lines.push((End::PowerShell(inside), spans));
+                    continue;
+                }
+                Engine::Syntect(syntax) => syntax,
+            };
+            let (mut state, mut stack) = match last {
+                Some(End::Syntect(state, stack)) => (state, stack),
+                _ => (ParseState::new(syntax), ScopeStack::new()),
             };
             let mut spans = Spans::new();
             if line.len() <= MAX_LINE
@@ -184,9 +229,9 @@ impl Highlighter {
                     }
                 }
             }
-            self.lines.push((state, stack, spans));
+            self.lines.push((End::Syntect(state, stack), spans));
         }
-        self.lines.get(row).map_or(&[], |(_, _, spans)| spans)
+        self.lines.get(row).map_or(&[], |(_, spans)| spans)
     }
 }
 
@@ -210,7 +255,7 @@ mod tests {
 
         let text = "/* uno\n dos */ let x = \"a\";";
         let lines = [0..6, 7..text.len()];
-        let mut h = Highlighter::new(syntax_for(Path::new("a.rs"), "").expect("Rust"));
+        let mut h = Highlighter::of(Path::new("a.rs"), "").expect("Rust");
         let second = h.spans(text, &lines, 1).to_vec();
         assert_eq!(
             second[0].1,

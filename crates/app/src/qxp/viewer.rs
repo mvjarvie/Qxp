@@ -1324,7 +1324,12 @@ fn paint_mark(mark: &Mark, origin: Point<Pixels>, scale: f32, window: &mut Windo
     let mut path = if outline.fill {
         gpui::PathBuilder::fill()
     } else {
-        gpui::PathBuilder::stroke(px(outline.width * scale))
+        gpui::PathBuilder::default().with_style(gpui::PathStyle::Stroke(gpui::StrokeOptions {
+            line_width: outline.width * scale,
+            line_cap: gpui::LineCap::Round,
+            line_join: gpui::LineJoin::Round,
+            ..gpui::StrokeOptions::default()
+        }))
     };
     for step in outline.steps {
         match step {

@@ -8,6 +8,7 @@ mod family;
 mod highlight;
 mod markdown;
 mod marks;
+mod powershell;
 pub(crate) mod viewer;
 
 gpui::actions!(qxp, [EditFile]);

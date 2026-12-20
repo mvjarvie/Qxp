@@ -22,7 +22,7 @@ use rust_i18n::t;
 use super::buffer::{Buffer, Format, compact_json, open_bytes, pretty_json};
 use super::display::{Act, web_addresses};
 use super::family::{Family, is_env};
-use super::highlight::{Highlighter, line_comment, syntax_for};
+use super::highlight::Highlighter;
 use super::{has_extension, markdown};
 use crate::qxp::setting;
 use crate::settings::QxpOnClose;
@@ -346,8 +346,7 @@ impl Editor {
                     text = this.for_reading(text);
                 }
                 if !this.read_only && this.family != Family::Log {
-                    this.highlight = syntax_for(&this.path, text.lines().next().unwrap_or(""))
-                        .map(Highlighter::new);
+                    this.highlight = Highlighter::of(&this.path, text.lines().next().unwrap_or(""));
                 }
                 this.aligned = this.family == Family::Text
                     && (has_extension(&this.path, &["nfo"]) || is_aligned(&text));
@@ -914,10 +913,7 @@ impl Editor {
     }
 
     fn comment(&mut self, _: &Comment, _: &mut Window, cx: &mut Context<Self>) {
-        let token = self
-            .highlight
-            .as_ref()
-            .and_then(|h| line_comment(&h.syntax.name));
+        let token = self.highlight.as_ref().and_then(Highlighter::comment);
         if let Some(token) = token {
             self.change(cx, |b| b.toggle_comment(token));
         }
