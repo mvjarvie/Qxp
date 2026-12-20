@@ -97,7 +97,7 @@ settings! {
     plain:
         pinned favorites quick_access_seen recycle_pinned recent one_tab_per_folder
         double_click_closes_tab qxp_editor qxp_code_numbers qxp_wrap qxp_raw qxp_viewer preview_pane
-        external_preview external_preview_switch global_search search_skip_build_dirs
+        external_preview external_preview_switch global_search search_skip_build_dirs search_contents
         search_history remember_folders remember_commands home_recent_files search_network
         search_network_auto search_network_excluded
         search_skipped_drives search_excluded net_places net_places_removed remote_places

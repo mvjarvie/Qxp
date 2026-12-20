@@ -3,6 +3,7 @@
 pub(crate) mod bar;
 mod buffer;
 mod display;
+pub(crate) mod drafts;
 pub(crate) mod editor;
 mod family;
 mod highlight;

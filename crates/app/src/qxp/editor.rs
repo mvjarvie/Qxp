@@ -185,7 +185,7 @@ pub(crate) struct Editor {
     packed_at: Option<PathBuf>,
 }
 
-pub(super) fn data_dir() -> Option<PathBuf> {
+pub(crate) fn data_dir() -> Option<PathBuf> {
     // Tests leave the user's files alone.
     let dir = if cfg!(test) {
         std::env::temp_dir().into_os_string()
@@ -195,7 +195,7 @@ pub(super) fn data_dir() -> Option<PathBuf> {
     Some(PathBuf::from(dir).join("Qxp"))
 }
 
-pub(super) fn file_key(file: &Path) -> String {
+pub(crate) fn file_key(file: &Path) -> String {
     use std::hash::{DefaultHasher, Hash as _, Hasher as _};
     let mut hash = DefaultHasher::new();
     file.to_string_lossy().to_lowercase().hash(&mut hash);
@@ -527,7 +527,8 @@ impl Editor {
     }
 
     /// "Don't save": the draft goes, so the file opens as it is on disk.
-    pub(crate) fn discard(&mut self) {
+    pub(crate) fn discard(&mut self, cx: &mut gpui::App) {
+        super::drafts::note(&self.path, false, cx);
         self.autosave = None;
         self.format = None;
         self.dirty.set(None);
@@ -579,8 +580,11 @@ impl Editor {
                     _ => Ok(()),
                 }
             };
-            if let Err(err) = done {
-                self.status = t!("qxp.editor.draft_failed", error = err).into_owned();
+            match done {
+                Ok(()) => super::drafts::note(&self.path, self.dirty(), cx),
+                Err(err) => {
+                    self.status = t!("qxp.editor.draft_failed", error = err).into_owned();
+                }
             }
         }
         self.schedule_save(cx);

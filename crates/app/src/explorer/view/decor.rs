@@ -66,6 +66,8 @@ pub(in crate::explorer) struct Marks {
     pub(in crate::explorer) locked: Vec<bool>,
     /// The words searched for, to mark in their names; `None` without a search.
     pub(in crate::explorer) words: Option<NameWords>,
+    /// Which of them have text typed in Qxp's editor and not saved.
+    pub(in crate::explorer) drafts: Vec<bool>,
 }
 
 /// Where the items' cloud states come from.
@@ -140,6 +142,8 @@ pub(in crate::explorer) struct Decoration {
     hidden: bool,
     cut: bool,
     tip: Option<SharedString>,
+    /// Unsaved text in Qxp's editor.
+    draft: bool,
 }
 
 impl Explorer {
@@ -170,6 +174,12 @@ impl Explorer {
             ),
             locked: self.locked_flags(names),
             words: self.searched_words(),
+            drafts: here.map_or_else(Vec::new, |dir| {
+                names
+                    .iter()
+                    .map(|n| crate::qxp::drafts::has(&dir.join(&**n), cx))
+                    .collect()
+            }),
         }
     }
 
@@ -200,6 +210,10 @@ impl Explorer {
             cut: self.hits_cut(root, hits, cx),
             cloud: CloudMarks::Found(here && self.in_cloud(root), self.cloud.snapshot()),
             words: self.searched_words(),
+            drafts: hits
+                .iter()
+                .map(|hit| crate::qxp::drafts::has(&root.join(&*hit.name), cx))
+                .collect(),
             // The icons are too small for an app's badge, as in the other rows.
             ..Marks::default()
         }
@@ -303,6 +317,7 @@ impl Explorer {
             hidden: entry.dimmed(),
             cut: marks.cut.get(k).copied().unwrap_or(false),
             tip: cut_off.then(|| whole_name(entry)),
+            draft: marks.drafts.get(k).copied().unwrap_or(false),
         }
     }
 }
@@ -503,7 +518,15 @@ impl Decoration {
     /// what needs the password. Hover names the state.
     pub(super) fn state_badge(&self, ix: usize) -> Option<Stateful<Div>> {
         use CloudStatus as S;
-        let (icon, color, tip) = if self.locked {
+        let (icon, color, tip) = if self.draft {
+            #[cfg(test)]
+            self.drew("draft");
+            (
+                Icon::Rename,
+                theme::diff_changed(),
+                t!("qxp.drafts.unsaved"),
+            )
+        } else if self.locked {
             #[cfg(test)]
             self.drew("locked");
             (Icon::Lock, theme::text_subtle(), t!("archive.locked"))

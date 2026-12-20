@@ -63,6 +63,18 @@ pub(super) fn skip_build(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyEle
     )
 }
 
+/// Qxp: whether a search starts looking in the files' contents too.
+pub(super) fn contents(p: &Page<'_>, _: &mut Context<SettingsPanel>) -> AnyElement {
+    card(
+        Icon::Search,
+        t!("filter.contents_tip"),
+        Some(t!("qxp.search_contents_desc")),
+        switch("search-contents", p.s.search_contents, |st| {
+            st.search_contents = !st.search_contents;
+        }),
+    )
+}
+
 /// How often the index status is read again while its page is open. Reading it takes two small
 /// locks and no disk access.
 pub(super) const INDEX_STATUS_REFRESH: Duration = Duration::from_secs(2);

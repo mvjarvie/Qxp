@@ -831,6 +831,22 @@ impl Explorer {
                 }
             })
             .collect();
+        // Qxp: the files with unsaved text come first, to be reviewed.
+        let drafts: Vec<PopupItem> = crate::qxp::drafts::list(cx)
+            .into_iter()
+            .map(|path| PopupItem {
+                name: path.to_string_lossy().into_owned(),
+                short: path.file_name().map(|n| n.to_string_lossy().into_owned()),
+                icon: Some(Icon::Rename),
+                detail: Some(t!("qxp.drafts.unsaved").into_owned()),
+                group: false,
+                go: Go::Edit(path),
+            })
+            .collect();
+        if let Some(first) = items.first_mut() {
+            first.group = !drafts.is_empty();
+        }
+        items.splice(0..0, drafts);
         if !items.is_empty() {
             items.push(PopupItem {
                 name: t!("menu.clear_history").into_owned(),
@@ -1433,11 +1449,33 @@ impl Explorer {
                         cx.new(|_| crate::workspace::Tooltip(tip.into())).into()
                     }),
             )
+            .children(Self::drafts_button(cx))
             .when(!compact, |bar| {
                 bar.child(Self::recent_button(open_menu == Some(Menu::Recent), cx))
             })
             .children(magnifier)
             .into_any_element()
+    }
+
+    /// Qxp: while files have unsaved text, a pencil (how many in its tip), which lists them first among
+    /// the recent locations.
+    fn drafts_button(cx: &mut Context<Self>) -> Option<AnyElement> {
+        let count = crate::qxp::drafts::list(cx).len();
+        (count > 0).then(|| {
+            let tip = t!("qxp.drafts.tip", count = count).into_owned();
+            crate::components::IconButton::new("path-drafts", Icon::Rename, tip.clone())
+                .size(crate::components::IconButtonSize::Small)
+                .icon_color(theme::diff_changed())
+                .into_div()
+                .debug_selector(|| "path-drafts".to_owned())
+                .tooltip(crate::workspace::tooltip(tip))
+                .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
+                    // Not a click on the bar, which would start editing the path.
+                    cx.stop_propagation();
+                    this.show_recent(e.position().x, e.is_keyboard(), window, cx);
+                }))
+                .into_any_element()
+        })
     }
 
     /// The button at the bar's end: the recent locations (Alt+Down, F4), its arrow turned down

@@ -1503,6 +1503,8 @@ impl Explorer {
             Stores::OPS | Stores::UNDO | Stores::CUT | Stores::PREFS | Stores::SIZES,
             cx,
         ));
+        // Qxp: the files with unsaved text, marked in their rows and listed at the bar's end.
+        subscriptions.push(cx.observe_global::<crate::qxp::drafts::Drafts>(|_, cx| cx.notify()));
 
         let list_focus = cx.focus_handle();
         window.focus(&list_focus, cx);

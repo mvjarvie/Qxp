@@ -113,7 +113,7 @@ impl DocView {
 
     fn discard(&self, cx: &mut App) {
         match self {
-            Self::Text(e) => e.update(cx, |e, _| e.discard()),
+            Self::Text(e) => e.update(cx, |e, cx| e.discard(cx)),
             Self::Sheet(v) => v.update(cx, |v, _| v.discard()),
         }
     }

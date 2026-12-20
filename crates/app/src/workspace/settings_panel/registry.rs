@@ -1227,6 +1227,14 @@ pub(super) static ROWS: &[Row] = &[
     .words(&["node_modules", "target"])
     .holds(on_off!(search_skip_build_dirs)),
     Row::new(
+        (P::Search, G::Index, 15),
+        "search-contents",
+        "filter.contents_tip",
+        search_page::contents,
+    )
+    .words(&["content", "text", "inside", "grep"])
+    .holds(on_off!(search_contents)),
+    Row::new(
         (P::Search, G::Index, 20),
         "search-service",
         "settings.service",

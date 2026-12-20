@@ -412,6 +412,9 @@ impl Explorer {
 
     pub(crate) fn toggle_contents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let on = !iq::has_content_term(&self.query);
+        // Qxp: the next search starts the way it is left.
+        crate::settings::SettingsStore::global(cx)
+            .update(cx, |s, cx| s.update(|st| st.search_contents = on, cx));
         let text = iq::set_content_search(&self.query, on);
         // Empty `content:""`: put the caret between the quotes, ready to type.
         let empty = on && text.ends_with("\"\"");

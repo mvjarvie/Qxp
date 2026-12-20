@@ -1680,3 +1680,51 @@ qxp.packed.saved:
   it: "Salvato in %{name}"
   pl: "Zapisano w %{name}"
   uk: "Збережено в %{name}"
+qxp.drafts.unsaved:
+  en: Unsaved changes
+  zh-TW: 未儲存的變更
+  zh-CN: 未保存的更改
+  de: Nicht gespeicherte Änderungen
+  es: Cambios sin guardar
+  pt-BR: Alterações não salvas
+  ja: 未保存の変更
+  ru: Несохранённые изменения
+  fr: Modifications non enregistrées
+  ko: 저장하지 않은 변경 내용
+  th: การเปลี่ยนแปลงที่ยังไม่ได้บันทึก
+  vi: Thay đổi chưa lưu
+  it: Modifiche non salvate
+  pl: Niezapisane zmiany
+  uk: Незбережені зміни
+qxp.drafts.tip:
+  en: "Files with unsaved changes: %{count}"
+  zh-TW: "有未儲存變更的檔案：%{count}"
+  zh-CN: "有未保存更改的文件：%{count}"
+  de: "Dateien mit nicht gespeicherten Änderungen: %{count}"
+  es: "Archivos con cambios sin guardar: %{count}"
+  pt-BR: "Arquivos com alterações não salvas: %{count}"
+  ja: "未保存の変更があるファイル: %{count}"
+  ru: "Файлы с несохранёнными изменениями: %{count}"
+  fr: "Fichiers avec des modifications non enregistrées : %{count}"
+  ko: "저장하지 않은 변경 내용이 있는 파일: %{count}"
+  th: "ไฟล์ที่มีการเปลี่ยนแปลงที่ยังไม่ได้บันทึก: %{count}"
+  vi: "Tệp có thay đổi chưa lưu: %{count}"
+  it: "File con modifiche non salvate: %{count}"
+  pl: "Pliki z niezapisanymi zmianami: %{count}"
+  uk: "Файли з незбереженими змінами: %{count}"
+qxp.search_contents_desc:
+  en: A search starts with it on or off as it was last left in the search box
+  zh-TW: 搜尋開始時，沿用上次在搜尋方塊中的開關狀態
+  zh-CN: 搜索开始时，沿用上次在搜索框中的开关状态
+  de: Eine Suche beginnt damit so, wie es zuletzt im Suchfeld eingestellt war
+  es: La búsqueda empieza con esta opción como se dejó la última vez en el buscador
+  pt-BR: A pesquisa começa com esta opção como foi deixada da última vez na caixa de pesquisa
+  ja: 検索ボックスで最後に設定した状態のまま検索を始めます
+  ru: "Поиск начинается с этим параметром в том состоянии, в каком его оставили в поле поиска"
+  fr: "Une recherche démarre avec cette option telle qu’elle a été laissée dans la zone de recherche"
+  ko: 검색 상자에서 마지막으로 둔 상태로 검색을 시작합니다
+  th: การค้นหาจะเริ่มด้วยตัวเลือกนี้ตามที่ตั้งไว้ล่าสุดในช่องค้นหา
+  vi: Tìm kiếm bắt đầu với tùy chọn này như lần cuối để trong hộp tìm kiếm
+  it: Una ricerca inizia con questa opzione come è stata lasciata l’ultima volta nella casella di ricerca
+  pl: Wyszukiwanie zaczyna się z tą opcją ustawioną tak, jak ostatnio w polu wyszukiwania
+  uk: Пошук починається з цим параметром у тому стані, у якому його залишили в полі пошуку

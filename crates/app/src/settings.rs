@@ -1049,6 +1049,8 @@ pub(crate) struct Settings {
     pub(crate) global_search: bool,
     /// Global search skips build and package cache folders (`node_modules`, Rust `target`, ...).
     pub(crate) search_skip_build_dirs: bool,
+    /// Qxp: a search starts with "Search in file contents" on, as it was left.
+    pub(crate) search_contents: bool,
     /// Remember opened files and visited folders to rank "This PC" results
     /// (`search_history.rs`). Local only.
     pub(crate) search_history: bool,
@@ -1433,6 +1435,7 @@ impl Default for Settings {
             search_skipped_drives: Vec::new(),
             search_excluded: Vec::new(),
             search_skip_build_dirs: false,
+            search_contents: false,
             search_history: true,
             remember_folders: true,
             remember_commands: true,
