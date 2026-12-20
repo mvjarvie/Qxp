@@ -815,6 +815,10 @@ impl Explorer {
         }
         // Opened files rank first among same-name results in "This PC" search.
         crate::search_history::SearchHistory::record(&path, false, cx);
+        if crate::qxp::opens_in_editor(&path, cx) {
+            let _ = self.events_tx.send(AppEvent::EditFile(path));
+            return;
+        }
         let shell = Arc::clone(&self.services.shell);
         let tx = self.events_tx.clone();
         let shortcut = path

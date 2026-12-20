@@ -502,6 +502,8 @@ pub(crate) enum AppEvent {
     },
     /// Open this folder in Arke (e.g. a shortcut to a folder).
     OpenFolder(PathBuf),
+    /// A document to show in Qxp's editor.
+    EditFile(PathBuf),
     /// Archives opened in a new tab or the other pane that Arke goes into, as folders
     /// (`explorer/enter.rs`).
     EnterArchives {
@@ -714,6 +716,10 @@ pub(crate) enum ExplorerEvent {
     OpenInNewTab {
         path: PathBuf,
         activate: bool,
+    },
+    /// A document was opened: it goes to the editor.
+    EditFile {
+        path: PathBuf,
     },
     /// Open `path` in the other side of this tab's split, splitting the tab first when it isn't.
     OpenInSplit {

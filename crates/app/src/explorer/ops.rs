@@ -1775,7 +1775,7 @@ impl Explorer {
 
     /// Full paths of the selection (only visible items while filtering), with their names. In
     /// search mode, the selected results, which may be in different folders.
-    pub(super) fn selected_targets(&self) -> Vec<(PathBuf, Arc<str>)> {
+    pub(crate) fn selected_targets(&self) -> Vec<(PathBuf, Arc<str>)> {
         if self.search.mode {
             return self
                 .selected_hits()

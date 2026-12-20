@@ -463,6 +463,7 @@ impl Workspace {
                 view.update(cx, |e, cx| e.navigate(path, arke_core::NavKind::New, cx));
             }
             HomeEvent::OpenRecycle => self.open_recycle(false, window, cx),
+            HomeEvent::EditFile(path) => self.edit_file(path.clone(), window, cx),
             HomeEvent::OpenInNewTab { .. }
             | HomeEvent::Menu { .. }
             | HomeEvent::PartMenu { .. }
@@ -514,6 +515,7 @@ impl Workspace {
                 None => return false,
             },
             HomeEvent::OpenRecycle
+            | HomeEvent::EditFile(_)
             | HomeEvent::OpenInNewTab { .. }
             | HomeEvent::Menu { .. }
             | HomeEvent::PartMenu { .. }

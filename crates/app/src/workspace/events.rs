@@ -186,6 +186,7 @@ impl Workspace {
             ExplorerEvent::OpenInNewTab { path, activate } => {
                 self.open_child_tab(tab_ix, path.clone(), *activate, window, cx);
             }
+            ExplorerEvent::EditFile { path } => self.edit_file(path.clone(), window, cx),
             ExplorerEvent::OpenInSplit { path } => {
                 self.open_in_split(tab_ix, pane_ix, path.clone(), window, cx);
             }

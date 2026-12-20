@@ -1605,6 +1605,10 @@ fn shared_state_is_listed() {
 /// refreshed anyway. Keys are `path Type`.
 const NOT_DRAWN: &[(&str, &str)] = &[
     (
+        "qxp.rs OpenDocuments",
+        "set once at startup, read when a file is opened; never drawn",
+    ),
+    (
         "explorer/ahead.rs OpeningList",
         "the folder listed for a window being opened, until its pane takes it; never drawn",
     ),

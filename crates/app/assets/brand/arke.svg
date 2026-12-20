@@ -19,6 +19,6 @@
   </g>
   <g filter="url(#shadow)">
     <rect x="40" y="36" width="164" height="72" rx="36" fill="url(#tail)"/>
-    <rect x="236" y="210" width="78" height="164" rx="39" fill="url(#tail)" transform="rotate(-45 275 292)"/>
+    
   </g>
 </svg>

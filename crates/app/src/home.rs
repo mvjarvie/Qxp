@@ -353,9 +353,13 @@ pub(crate) struct RecentFile {
 pub(crate) enum HomeEvent {
     /// Open the folder in the current tab (drive, network location)
     OpenFolder(PathBuf),
+    EditFile(PathBuf),
     /// Open the folder in a new tab (middle click or Ctrl+click), in the background unless
     /// `activate` (Ctrl+Shift+click); Home stays then.
-    OpenInNewTab { path: PathBuf, activate: bool },
+    OpenInNewTab {
+        path: PathBuf,
+        activate: bool,
+    },
     /// Go to the file's folder and select it
     Reveal(PathBuf),
     /// Open the Recycle Bin page (listed here only while it is unpinned from the sidebar).
@@ -377,9 +381,15 @@ pub(crate) enum HomeEvent {
     RenameFavorite(PathBuf),
     /// A favorite card dragged over another: the favorite goes to slot `to` of the favorites, as
     /// a tile dragged in the sidebar (Home shows the same favorites).
-    MoveFavorite { path: PathBuf, to: usize },
+    MoveFavorite {
+        path: PathBuf,
+        to: usize,
+    },
     /// Something was typed in Home's search box: the tab searches `scope` for it (#559).
-    Search { scope: Scope, text: String },
+    Search {
+        scope: Scope,
+        text: String,
+    },
     /// The page with every part hidden asks for the setting that shows them (#1551).
     OpenSettings,
 }
@@ -880,6 +890,10 @@ impl HomePage {
     /// Opens a recent file in its program, or as a folder when it is an archive Arke goes into.
     fn open_file(&self, path: PathBuf, cx: &mut Context<Self>) {
         crate::search_history::SearchHistory::record(&path, false, cx);
+        if crate::qxp::opens_in_editor(&path, cx) {
+            cx.emit(HomeEvent::EditFile(path));
+            return;
+        }
         let shell = Arc::clone(&self.shell);
         let archive = as_folder(&path);
         let (tx, rx) = flume::bounded(1);

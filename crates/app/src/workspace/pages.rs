@@ -60,6 +60,8 @@ pub(super) struct Pages {
     pub(super) updated_notice: Option<super::whats_new_page::UpdatedNotice>,
     /// The tab a page tab is being opened from, until the page takes it as its opener.
     opener: Option<EntityId>,
+    /// Qxp: files open in the editor.
+    pub(crate) editors: Vec<super::qxp_page::EditorPage>,
 }
 
 /// Which page a list view shows.
@@ -70,6 +72,7 @@ pub(super) enum PageKind {
     Home,
     WhatsNew,
     Welcome,
+    Editor,
 }
 
 impl PageKind {
@@ -80,6 +83,7 @@ impl PageKind {
             Self::Home => rust_i18n::t!("home.title"),
             Self::WhatsNew => rust_i18n::t!("whats_new.title"),
             Self::Welcome => rust_i18n::t!("onboarding.welcome"),
+            Self::Editor => "Editor".into(),
         };
         title.into_owned()
     }
@@ -90,7 +94,7 @@ impl PageKind {
             Self::Recycle => Icon::Trash,
             Self::Home => Icon::KfHome,
             Self::WhatsNew => Icon::Bolt,
-            Self::Welcome => Icon::Explorer,
+            Self::Welcome | Self::Editor => Icon::Explorer,
         }
     }
 }
@@ -114,12 +118,21 @@ impl Pages {
         if self.welcome.as_ref().is_some_and(|p| owns(&p.owner)) {
             return Some(PageKind::Welcome);
         }
+        if self.editors.iter().any(|p| owns(&p.owner)) {
+            return Some(PageKind::Editor);
+        }
         None
     }
 
     /// The title and icon of the page the list view `view` shows, if one is open there.
     fn title_of(&self, view: EntityId) -> Option<(String, Icon)> {
-        self.kind_of(view).map(|kind| (kind.title(), kind.icon()))
+        self.kind_of(view).map(|kind| {
+            let editor = self.editors.iter().find(|p| p.owner.view == view);
+            (
+                editor.map_or_else(|| kind.title(), super::qxp_page::EditorPage::name),
+                kind.icon(),
+            )
+        })
     }
 
     /// Closes every page the list view `view` owns.
@@ -131,6 +144,7 @@ impl Pages {
             self.recycle = None;
         }
         self.homes.retain(|p| p.owner.view != view);
+        self.editors.retain(|p| p.owner.view != view);
         if self
             .whats_new
             .as_ref()
@@ -147,6 +161,7 @@ impl Pages {
     /// it owns one.
     fn keep_over(&mut self, view: EntityId, path: &std::path::Path) -> bool {
         let homes = self.homes.iter_mut().map(|p| &mut p.owner);
+        let homes = homes.chain(self.editors.iter_mut().map(|p| &mut p.owner));
         let owners = [
             self.settings.as_mut().map(|p| &mut p.owner),
             self.recycle.as_mut().map(|p| &mut p.owner),
@@ -350,6 +365,7 @@ impl Workspace {
             || self.recycle_open()
             || self.whats_new_open()
             || self.welcome_open()
+            || self.editor_open()
     }
 
     /// Whether the page is visible, i.e. the active tab owns it.
@@ -396,6 +412,9 @@ impl Workspace {
         }
         if self.welcome_open() {
             return self.welcome_focus(cx);
+        }
+        if self.editor_open() {
+            return self.editor_focus(cx);
         }
         None
     }
@@ -501,14 +520,14 @@ impl Workspace {
                 PageKind::Home => self.open_home_fresh(true, true, window, cx),
                 PageKind::Settings => self.open_settings(&super::OpenSettings, window, cx),
                 PageKind::Recycle => self.open_recycle(true, window, cx),
-                PageKind::WhatsNew | PageKind::Welcome => {}
+                PageKind::WhatsNew | PageKind::Welcome | PageKind::Editor => {}
             }
             return;
         }
         let existing = match kind {
             PageKind::Settings => self.pages.settings.as_ref().map(|p| &p.owner),
             PageKind::Recycle => self.pages.recycle.as_ref().map(|p| &p.owner),
-            PageKind::Home | PageKind::WhatsNew | PageKind::Welcome => None,
+            PageKind::Home | PageKind::WhatsNew | PageKind::Welcome | PageKind::Editor => None,
         };
         if let Some(ix) = existing.and_then(|owner| self.tab_of(owner)) {
             self.flash_tab(ix, cx);
@@ -521,7 +540,7 @@ impl Workspace {
             PageKind::Home => self.open_home_fresh(true, true, window, cx),
             PageKind::Settings => self.open_settings(&super::OpenSettings, window, cx),
             PageKind::Recycle => self.open_recycle(true, window, cx),
-            PageKind::WhatsNew | PageKind::Welcome => return,
+            PageKind::WhatsNew | PageKind::Welcome | PageKind::Editor => return,
         }
         // The page took the tab it opened as the active one: the tab that was shown comes back.
         if let Some(ix) = self.tabs.iter().position(|t| t.id == back) {

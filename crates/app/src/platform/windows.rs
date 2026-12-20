@@ -146,9 +146,7 @@ fn start_menu_programs(appdata: &std::path::Path) -> PathBuf {
 
 /// Path of Arke's shortcut in the Startup folder ("Start when I sign in to Windows").
 pub(crate) fn autostart_shortcut(appdata: &std::path::Path) -> PathBuf {
-    start_menu_programs(appdata)
-        .join("Startup")
-        .join("Qxp.lnk")
+    start_menu_programs(appdata).join("Startup").join("Qxp.lnk")
 }
 
 /// Path of Arke's Start menu shortcut.
@@ -1319,10 +1317,9 @@ impl Shell for WinShell {
     }
 
     fn opens_as_folder(&self, path: &Path) -> bool {
-        arke_core::takeover::archive_opens_as_folder(
-            handler_progid(path).as_deref(),
-            handler_exe(path).as_deref(),
-        )
+        // Qxp goes into every archive it reads, whatever program Windows has for it.
+        let _ = path;
+        true
     }
 
     fn open_many(

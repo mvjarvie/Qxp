@@ -44,6 +44,7 @@ mod palette_overlay;
 mod panes;
 pub(crate) mod pindrop;
 mod place_rename;
+mod qxp_page;
 mod rail;
 mod recycle_page;
 mod render;
@@ -141,6 +142,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
     crate::recycle_bin::bind_keys(cx);
     crate::home::bind_keys(cx);
     crate::page_filter::bind_keys(cx);
+    crate::qxp::bind_keys(cx);
     let ctx = Some("Workspace");
     cx.bind_keys([
         KeyBinding::new("ctrl-t", OpenPalette, ctx),

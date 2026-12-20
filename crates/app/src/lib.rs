@@ -130,6 +130,7 @@ mod prefs;
 mod press_guard;
 mod properties;
 mod quick_access;
+mod qxp;
 mod recycle_bin;
 mod redraw;
 mod remote_shell;
@@ -531,6 +532,7 @@ fn app_main(mut args: Args) {
             cx.set_global(explorer::AdminAlone);
         }
         start_type_names(cx);
+        cx.set_global(qxp::OpenDocuments);
         platform::sys::sync_ui_settings(cx);
         // Dialogs follow Windows' "move the pointer to the default button" setting.
         components::set_snap_to_default(
