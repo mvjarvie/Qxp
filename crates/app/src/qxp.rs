@@ -1,8 +1,10 @@
 //! What Qxp adds to Arke, kept apart so upstream merges stay easy.
 
+pub(crate) mod bar;
 mod buffer;
 pub(crate) mod editor;
 mod highlight;
+mod markdown;
 
 gpui::actions!(qxp, [EditFile]);
 
@@ -32,7 +34,7 @@ pub(crate) fn offers_edit(path: &std::path::Path, cx: &gpui::App) -> bool {
     cx.has_global::<OpenDocuments>() && setting(cx, |s| s.qxp_editor) && can_edit(path)
 }
 
-fn can_edit(path: &std::path::Path) -> bool {
+pub(crate) fn can_edit(path: &std::path::Path) -> bool {
     is_text_name(path) || has_extension(path, RUNS)
 }
 

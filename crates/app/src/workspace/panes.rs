@@ -281,7 +281,7 @@ impl Workspace {
     pub(super) fn render_panes(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let home_row = self.home_title_row(window, cx);
         let title_row = home_row.or_else(|| {
-            if Self::tabs_in_title(cx) {
+            if Self::tabs_in_title(cx) || crate::qxp::bar::compact_in(cx) {
                 return None;
             }
             let view = self.active_view().clone();

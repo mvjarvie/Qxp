@@ -931,6 +931,14 @@ fn every_place_that_takes_a_drop_is_listed() {
 /// `path NAME`; a key covers every static of that name in the file.
 const SHARED_STATE: &[(&str, &str)] = &[
     (
+        "qxp/bar.rs ENABLED",
+        "set once at startup, before the first window; never changes",
+    ),
+    (
+        "qxp/bar.rs OPEN",
+        "whether the pointer is at the window buttons; a change refreshes the window",
+    ),
+    (
         "qxp/highlight.rs SYNTAXES",
         "parsed once from the binary, never changes",
     ),

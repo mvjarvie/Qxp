@@ -59,7 +59,7 @@ actions!(
 /// Empty space kept at the end of the path bar so there's always somewhere to click to edit the
 /// path (the breadcrumbs collapse before eating into it).
 fn path_blank_min() -> gpui::Pixels {
-    crate::theme::scaled_px(40.)
+    crate::theme::scaled_px(20.)
 }
 /// The blank end of a bar too narrow for the current folder's name beside all of it.
 fn path_blank_tight() -> gpui::Pixels {
@@ -127,6 +127,8 @@ enum Go {
     Home,
     /// Not a place: forgets the recent locations.
     ClearHistory,
+    /// A file of the folder the editor shows: it opens in the editor.
+    Edit(PathBuf),
 }
 
 /// How many recent locations the list shows.
@@ -228,6 +230,15 @@ impl PopupItem {
         }
     }
 
+    /// A file the editor can open, among its folder's.
+    fn file(name: String, path: PathBuf) -> Self {
+        Self {
+            go: Go::Edit(path),
+            icon: Some(Icon::KfDocuments),
+            ..Self::folder(name, PathBuf::new())
+        }
+    }
+
     /// [`Self::folder`] for any location: a drive or a server has the icon of its place.
     fn location(name: String, path: PathBuf, places: &[Place]) -> Self {
         Self {
@@ -247,7 +258,7 @@ impl PopupItem {
 
     fn path(&self) -> Option<&Path> {
         match &self.go {
-            Go::Folder(path) => Some(path),
+            Go::Folder(path) | Go::Edit(path) => Some(path),
             Go::Home | Go::ClearHistory => None,
         }
     }
@@ -278,6 +289,9 @@ pub(super) struct PathBar {
     /// closes the page as for a folder picked on it. Set by whichever row draws the bar, and by
     /// Ctrl+L on Home.
     pub(super) home: Option<FocusHandle>,
+    /// Set while the editor shows this file in place of the list: the file is the bar's last
+    /// piece, and the › beside it lists the folder's files the editor can open.
+    pub(super) file: Option<PathBuf>,
     /// Width of the title bar slot the bar fills.
     pub(super) slot: SlotWidth,
 }
@@ -293,6 +307,7 @@ impl PathBar {
             bounds: PathBounds::default(),
             editing: false,
             home: None,
+            file: None,
             slot: SlotWidth::default(),
         }
     }
@@ -470,6 +485,7 @@ impl Explorer {
         let fs = Arc::clone(&self.services.fs);
         let probe = self.services.shell.net_probe();
         let tx = self.events_tx.clone();
+        let files = self.lists_files(&dir);
         spawn_thread("path-folders", move || {
             let listed = list_blocking(&*fs, probe.as_deref(), &dir).or_else(|e| {
                 // Typed through an archive, as another program or the bar itself writes it.
@@ -479,7 +495,13 @@ impl Explorer {
             let mut folders: Vec<Entry> = listed
                 .unwrap_or_default()
                 .into_iter()
-                .filter(Entry::is_dir_like)
+                .filter(|e| {
+                    if files {
+                        !e.is_dir_like() && crate::qxp::can_edit(&dir.join(e.name.to_string()))
+                    } else {
+                        e.is_dir_like()
+                    }
+                })
                 .collect();
             folders.sort_by(|a, b| arke_core::sort::natural_cmp(&a.sort_key, &b.sort_key));
             let _ = tx.send(AppEvent::PathFolders {
@@ -488,6 +510,11 @@ impl Explorer {
                 folders,
             });
         });
+    }
+
+    /// The menu of `dir` lists files: it is the folder of the file the editor shows.
+    fn lists_files(&self, dir: &Path) -> bool {
+        self.path_bar.file.as_deref().and_then(Path::parent) == Some(dir)
     }
 
     fn open_path_popup(
@@ -712,6 +739,7 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) {
         let show_hidden = self.display.show_hidden;
+        let files = self.lists_files(dir);
         if let Some(popup) = self
             .path_bar
             .popup
@@ -726,9 +754,19 @@ impl Explorer {
                 .map(|e| {
                     let name = e.name.to_string();
                     let path = dir.join(&name);
-                    PopupItem::folder(name, path)
+                    if files {
+                        PopupItem::file(name, path)
+                    } else {
+                        PopupItem::folder(name, path)
+                    }
                 })
-                .chain(popup.current.as_deref().and_then(PopupItem::archive))
+                .chain(
+                    popup
+                        .current
+                        .as_deref()
+                        .and_then(PopupItem::archive)
+                        .filter(|_| !files),
+                )
                 .collect();
             popup.highlighted = current_row(&items, popup.current.as_deref());
             popup.items = Some(items);
@@ -749,6 +787,7 @@ impl Explorer {
         match target {
             Some(Go::Folder(target)) => self.open_from_path_bar(target, cx),
             Some(Go::Home) => cx.emit(super::ExplorerEvent::OpenHome),
+            Some(Go::Edit(file)) => cx.emit(super::ExplorerEvent::EditFile { path: file }),
             Some(Go::ClearHistory) => {
                 // The same history "Clear history" in the bar's right-click menu forgets.
                 crate::settings::SettingsStore::global(cx)
@@ -969,6 +1008,13 @@ impl Explorer {
             if let Some(name) = crate::place_names::shown_name(&self.display.place_names, path) {
                 *label = name;
             }
+        }
+        // The editor's file ends the path, as the folder does in a folder's.
+        if let Some(file) = &self.path_bar.file {
+            let name = file
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            crumbs.push((name, file.clone()));
         }
         crumbs
     }
@@ -1956,7 +2002,7 @@ fn crumb_piece(
                         path: target.clone(),
                         activate: e.modifiers().shift,
                     });
-                } else {
+                } else if this.path_bar.file.as_ref() != Some(&target) {
                     this.navigate(target.clone(), NavKind::New, cx);
                 }
             }

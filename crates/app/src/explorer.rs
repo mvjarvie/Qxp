@@ -154,7 +154,9 @@ pub(crate) use ops::{
 };
 #[cfg(test)]
 pub(crate) use ops::{changes_share_list, typing_problem};
-pub(crate) use view::buttons::{caption_buttons, ghost_button, ghost_button_signal, view_segment};
+pub(crate) use view::buttons::{
+    caption_buttons, ghost_button, ghost_button_signal, view_segment, window_controls,
+};
 pub(crate) use view::cells::RENAME_MAX_LINES;
 pub(crate) use view::cells::date_cell;
 pub(crate) use view::cells::location_box;
@@ -1337,7 +1339,8 @@ impl DisplayPrefs {
             hidden_rules: arke_core::entry::hidden_rules_version(),
             density: settings.density,
             preview_pane: settings.preview_pane,
-            search_in_path: top_bar::tabs_in_title_bar_of(settings),
+            search_in_path: top_bar::tabs_in_title_bar_of(settings)
+                || crate::qxp::bar::compact(settings),
             bar: crate::layout::Bar::of(settings),
         }
     }
@@ -1703,7 +1706,8 @@ impl Explorer {
             self.preview_cue.fire();
         }
         self.display.preview_pane = settings.preview_pane;
-        self.display.search_in_path = top_bar::tabs_in_title_bar_of(&settings);
+        self.display.search_in_path =
+            top_bar::tabs_in_title_bar_of(&settings) || crate::qxp::bar::compact(&settings);
         let bar = crate::layout::Bar::of(&settings);
         if self.display.bar != bar {
             self.display.bar = bar;

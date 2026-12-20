@@ -46,6 +46,72 @@ fn to_cp1252(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
+/// Valid JSON laid out one value to a line. Only the space between tokens changes: the order
+/// and the way values are written stay.
+pub(crate) fn pretty_json(text: &str) -> Option<String> {
+    serde_json::from_str::<serde::de::IgnoredAny>(text).ok()?;
+    let mut out = String::with_capacity(text.len() * 2);
+    let mut chars = text
+        .chars()
+        .filter({
+            let (mut in_string, mut escaped) = (false, false);
+            move |&c| {
+                if in_string {
+                    in_string = escaped || c != '"';
+                    escaped = !escaped && c == '\\';
+                    true
+                } else {
+                    in_string = c == '"';
+                    !c.is_ascii_whitespace()
+                }
+            }
+        })
+        .peekable();
+    let (mut depth, mut in_string, mut escaped) = (0_usize, false, false);
+    let new_line = |out: &mut String, depth: usize| {
+        out.push('\n');
+        out.extend(std::iter::repeat_n("  ", depth));
+    };
+    while let Some(c) = chars.next() {
+        if in_string {
+            out.push(c);
+            in_string = escaped || c != '"';
+            escaped = !escaped && c == '\\';
+            continue;
+        }
+        match c {
+            '{' | '[' => {
+                out.push(c);
+                // Empty ones stay on their line.
+                if let Some(end) = chars.next_if(|&next| matches!(next, '}' | ']')) {
+                    out.push(end);
+                } else {
+                    depth += 1;
+                    new_line(&mut out, depth);
+                }
+            }
+            '}' | ']' => {
+                depth = depth.saturating_sub(1);
+                new_line(&mut out, depth);
+                out.push(c);
+            }
+            ',' => {
+                out.push(c);
+                new_line(&mut out, depth);
+            }
+            ':' => out.push_str(": "),
+            _ => {
+                out.push(c);
+                in_string = c == '"';
+            }
+        }
+    }
+    if text.ends_with('\n') {
+        out.push('\n');
+    }
+    Some(out)
+}
+
 /// How the file was written on disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Format {

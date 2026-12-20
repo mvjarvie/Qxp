@@ -1,5 +1,5 @@
-//! The text editor a tab shows (F4 on a file). Lines are not wrapped; only those on screen are
-//! laid out. Unsaved text is kept as a draft, so closing the tab or the app loses nothing.
+//! The text editor a tab shows (F4 on a file). Long lines wrap; only the rows on screen are
+//! shaped. Unsaved text is kept as a draft, so closing the tab or the app loses nothing.
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -13,22 +13,49 @@ use gpui::{
 
 use rust_i18n::t;
 
-use super::buffer::{Buffer, Format, open_bytes};
-use super::highlight::{Highlighter, line_comment, syntax_for};
-use crate::components::field;
+use super::buffer::{Buffer, Format, open_bytes, pretty_json};
+use super::highlight::{Highlighter, Kind, line_comment, syntax_for};
+use super::markdown;
+use crate::assets::Icon;
+use crate::components::{IconButton, field};
 use crate::qxp::setting;
 use crate::settings::{QxpOnClose, QxpTextSize};
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme;
+use crate::workspace::TooltipBelowExt as _;
 
 // shortcut: the whole text is in memory and copied on each edit; raise with a rope if needed.
 const MAX_BYTES: u64 = 2 << 20;
 const PAD: f32 = 12.;
+/// Height of the selection's tools.
+const TOOLS_H: f32 = 34.;
+/// Room kept for their width, so they stay inside the window.
+const TOOLS_W: f32 = 240.;
 
 gpui::actions!(
     qxp_editor,
     [Find, FindNext, FindPrevious, Comment, Indent, Outdent]
 );
+
+/// One row of the laid out text: a line, or the part of a long one that fits the width.
+struct Row {
+    line: usize,
+    range: Range<usize>,
+    /// Where the row's line starts.
+    line_start: usize,
+    /// The line's last row.
+    last: bool,
+}
+
+/// A row as painted: for finding what a click is on.
+struct Shown {
+    range: Range<usize>,
+    line_start: usize,
+    last: bool,
+    layout: ShapedLine,
+    /// How far into the line's layout the row starts.
+    x0: Pixels,
+}
 
 pub(crate) struct Editor {
     pub(crate) path: PathBuf,
@@ -39,6 +66,8 @@ pub(crate) struct Editor {
     /// The file's bytes as last read or written: what tells unsaved changes and outside ones.
     disk: Vec<u8>,
     status: String,
+    /// A minified file as it was laid out for reading: not a change until edited.
+    clean: Option<String>,
     /// A save found the file changed by someone else; the next one overwrites it.
     overwrite: bool,
     /// The pending automatic save; a new edit replaces it.
@@ -52,8 +81,16 @@ pub(crate) struct Editor {
     scroll: Point<Pixels>,
     /// The next frame scrolls to the caret.
     follow: bool,
-    /// The lines painted last: first line's index, then each line's start and layout.
-    shown: (usize, Vec<(usize, ShapedLine)>),
+    /// The rows painted last: the first one's index, then each with its layout.
+    shown: (usize, Vec<Shown>),
+    /// The text laid out in rows that fit the width (a long line wraps over several).
+    rows: Vec<Row>,
+    /// Characters that fit a row, as painted last.
+    cols: usize,
+    /// A Markdown file: shown as it reads, with the selection's text tools.
+    markdown: bool,
+    /// Where the selection's tools go, as painted last.
+    tools_at: Option<Point<Pixels>>,
     bounds: Bounds<Pixels>,
     line_height: Pixels,
 }
@@ -95,6 +132,7 @@ impl Editor {
             format: None,
             disk: Vec::new(),
             status: String::new(),
+            clean: None,
             overwrite: false,
             autosave: None,
             gutter: px(0.),
@@ -103,6 +141,10 @@ impl Editor {
             scroll: Point::default(),
             follow: false,
             shown: (0, Vec::new()),
+            rows: Vec::new(),
+            cols: 80,
+            markdown: false,
+            tools_at: None,
             bounds: Bounds::default(),
             line_height: px(20.),
             path,
@@ -117,7 +159,19 @@ impl Editor {
                 {
                     text = draft;
                     this.status = t!("qxp.editor.draft_restored").into_owned();
+                } else if this.is_json()
+                    && text.len() > 120
+                    && text.lines().count() <= 2
+                    && let Some(pretty) = pretty_json(&text)
+                {
+                    this.clean = Some(pretty.clone());
+                    text = pretty;
                 }
+                this.markdown = ["md", "markdown"].iter().any(|e| {
+                    this.path
+                        .extension()
+                        .is_some_and(|x| x.eq_ignore_ascii_case(e))
+                });
                 this.highlight =
                     syntax_for(&this.path, text.lines().next().unwrap_or("")).map(Highlighter::new);
                 this.buffer = Buffer::new(text);
@@ -144,6 +198,10 @@ impl Editor {
 
     /// Saves, but never over a change made outside: that waits for the user's Ctrl+S or answer.
     pub(crate) fn save_unasked(&mut self, cx: &mut Context<Self>) -> bool {
+        // Nothing changed (a minified JSON shown laid out too): the file stays as it is.
+        if !self.dirty() {
+            return true;
+        }
         let asked = self.overwrite;
         self.overwrite = false;
         self.save(cx);
@@ -164,8 +222,28 @@ impl Editor {
     }
 
     pub(crate) fn dirty(&self) -> bool {
-        self.format
-            .is_some_and(|f| f.encode(self.buffer.text()) != self.disk)
+        self.clean.as_deref() != Some(self.buffer.text())
+            && self
+                .format
+                .is_some_and(|f| f.encode(self.buffer.text()) != self.disk)
+    }
+
+    fn is_json(&self) -> bool {
+        self.path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+    }
+
+    /// What the name's line says after the name: the encoding and what is going on.
+    pub(crate) fn note(&self) -> String {
+        let format = self.format.map_or("", |f| f.encoding.label());
+        let unsaved = self.dirty().then(|| t!("qxp.editor.unsaved").into_owned());
+        [Some(format.to_owned()), unsaved, Some(self.status.clone())]
+            .into_iter()
+            .flatten()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("  ·  ")
     }
 
     /// After any edit: keeps the draft in step with the text.
@@ -211,6 +289,7 @@ impl Editor {
             match std::fs::write(&self.path, &bytes) {
                 Ok(()) => {
                     self.disk = bytes;
+                    self.clean = None;
                     self.overwrite = false;
                     self.edited(cx);
                     self.status = t!("qxp.editor.saved").into_owned();
@@ -221,19 +300,75 @@ impl Editor {
         cx.notify();
     }
 
-    /// The caret `lines` lines up (negative) or down, at about the same column.
-    fn vertical(&self, lines: isize) -> usize {
-        let all = self.buffer.lines();
+    /// Lays the text out in rows of `self.cols` characters, wrapping at a space when there is one.
+    // shortcut: columns, so a wide (CJK) character counts as one; measure the text if it matters.
+    fn relayout(&mut self) {
+        let text = self.buffer.text();
+        let cols = self.cols.max(1);
+        let mut rows = Vec::new();
+        for (line, range) in self.buffer.lines().into_iter().enumerate() {
+            let first = range.start;
+            let (mut start, mut col, mut space) = (first, 0, None);
+            for (i, c) in text[range.clone()].char_indices() {
+                let at = first + i;
+                if col == cols {
+                    let cut = space.filter(|&p| p > start).unwrap_or(at);
+                    rows.push(Row {
+                        line,
+                        range: start..cut,
+                        line_start: first,
+                        last: false,
+                    });
+                    start = cut;
+                    col = text[cut..at].chars().count();
+                    space = None;
+                }
+                if c == ' ' {
+                    space = Some(at + 1);
+                }
+                col += 1;
+            }
+            rows.push(Row {
+                line,
+                range: start..range.end,
+                line_start: first,
+                last: true,
+            });
+        }
+        self.rows = rows;
+    }
+
+    fn row_of(&self, at: usize) -> usize {
+        self.rows
+            .partition_point(|r| r.range.start <= at)
+            .saturating_sub(1)
+    }
+
+    /// Where the row's caret can be at most: its end, or before the break on a wrapped one.
+    fn row_end(&self, row: &Row) -> usize {
+        if row.last {
+            row.range.end
+        } else {
+            self.buffer.prev(row.range.end)
+        }
+    }
+
+    /// The caret `rows` rows up (negative) or down, at about the same column.
+    fn vertical(&self, rows: isize) -> usize {
         let caret = self.buffer.caret();
-        let at = all.partition_point(|l| l.start <= caret).saturating_sub(1);
-        let column = self.buffer.text()[all[at].start..caret].chars().count();
-        let to = &all[at.saturating_add_signed(lines).min(all.len() - 1)];
-        let text = &self.buffer.text()[to.clone()];
-        to.start
+        let here = &self.rows[self.row_of(caret)];
+        let column = self.buffer.text()[here.range.start..caret].chars().count();
+        let to = &self.rows[self
+            .row_of(caret)
+            .saturating_add_signed(rows)
+            .min(self.rows.len() - 1)];
+        let text = &self.buffer.text()[to.range.clone()];
+        let at = to.range.start
             + text
                 .char_indices()
                 .nth(column)
-                .map_or(text.len(), |(i, _)| i)
+                .map_or(text.len(), |(i, _)| i);
+        at.min(self.row_end(to))
     }
 
     #[expect(clippy::too_many_lines, reason = "one short arm for each key")]
@@ -244,14 +379,14 @@ impl Editor {
         if key.modifiers.alt || self.format.is_none() {
             return;
         }
+        self.relayout();
+        let (home, end) = {
+            let row = &self.rows[self.row_of(self.buffer.caret())];
+            (row.range.start, self.row_end(row))
+        };
         let b = &mut self.buffer;
         let caret = b.caret();
         let selection = b.selection();
-        let line = b
-            .lines()
-            .into_iter()
-            .find(|l| caret <= l.end)
-            .unwrap_or(0..0);
         let page = (self.bounds.size.height / self.line_height) as isize;
         let mut edit = false;
         let move_to = match key.key.as_str() {
@@ -263,8 +398,8 @@ impl Editor {
             "right" => Some(b.next(caret)),
             "home" if ctrl => Some(0),
             "end" if ctrl => Some(b.text().len()),
-            "home" => Some(line.start),
-            "end" => Some(line.end),
+            "home" => Some(home),
+            "end" => Some(end),
             "up" => Some(self.vertical(-1)),
             "down" => Some(self.vertical(1)),
             "pageup" if !ctrl => Some(self.vertical(-page)),
@@ -431,15 +566,278 @@ impl Editor {
         self.search(self.buffer.selection().start, true, cx);
     }
 
+    fn undo(&mut self, redo: bool, cx: &mut Context<Self>) {
+        if self.buffer.undo(redo) {
+            self.edited(cx);
+        }
+    }
+
+    fn format_json(&mut self, cx: &mut Context<Self>) {
+        if let Some(pretty) = pretty_json(self.buffer.text())
+            && pretty != self.buffer.text()
+        {
+            let all = 0..self.buffer.text().len();
+            self.buffer.replace(all, &pretty);
+            self.buffer.move_to(0, false);
+            self.edited(cx);
+        }
+    }
+
+    /// `mark` around the selection, or taken off when it is already there.
+    fn wrap_selection(&mut self, mark: &str, cx: &mut Context<Self>) {
+        let at = self.buffer.selection();
+        let text = self.buffer.selected().to_owned();
+        let new = if text.len() >= 2 * mark.len() && text.starts_with(mark) && text.ends_with(mark)
+        {
+            text[mark.len()..text.len() - mark.len()].to_owned()
+        } else {
+            format!("{mark}{text}{mark}")
+        };
+        self.buffer.replace(at.clone(), &new);
+        self.buffer.select(at.start..at.start + new.len());
+        self.edited(cx);
+    }
+
+    /// `[selection](url)`, with the url selected to type it.
+    fn link_selection(&mut self, cx: &mut Context<Self>) {
+        let at = self.buffer.selection();
+        let new = format!("[{}](url)", self.buffer.selected());
+        self.buffer.replace(at.clone(), &new);
+        let end = at.start + new.len();
+        self.buffer.select(end - 4..end - 1);
+        self.edited(cx);
+    }
+
+    /// `prefix` at the start of each line the selection touches, or taken off when they all have it.
+    fn prefix_lines(&mut self, prefix: &str, cx: &mut Context<Self>) {
+        let sel = self.buffer.selection();
+        let lines: Vec<_> = self
+            .buffer
+            .lines()
+            .into_iter()
+            .filter(|l| l.end >= sel.start && l.start <= sel.end)
+            .collect();
+        let (Some(first), Some(last)) = (lines.first(), lines.last()) else {
+            return;
+        };
+        let span = first.start..last.end;
+        let text = self.buffer.text();
+        let all_have = lines.iter().all(|l| text[l.clone()].starts_with(prefix));
+        let new = lines
+            .iter()
+            .map(|l| {
+                let line = &text[l.clone()];
+                if all_have {
+                    line[prefix.len()..].to_owned()
+                } else {
+                    format!("{prefix}{line}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.buffer.replace(span.clone(), &new);
+        self.buffer.select(span.start..span.start + new.len());
+        self.edited(cx);
+    }
+
+    /// The tools over a selected text: bold, italic, code, heading, list and link.
+    fn render_selection_tools(at: Point<Pixels>, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let button = |id: &'static str,
+                      label: &'static str,
+                      look: fn(gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div>,
+                      run: fn(&mut Self, &mut Context<Self>)| {
+            look(div().id(id))
+                .w(px(30.))
+                .h(px(26.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(theme::r_4())
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::wash_strong()))
+                .child(label)
+                // Pressed, not clicked: the editor keeps its selection and its focus.
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        run(this, cx);
+                    }),
+                )
+        };
+        div()
+            .absolute()
+            .left(at.x)
+            .top(at.y)
+            .h(px(TOOLS_H))
+            .px(theme::s_4())
+            .flex()
+            .items_center()
+            .gap(theme::s_2())
+            .rounded(theme::r_8())
+            .bg(theme::surface())
+            .border_1()
+            .border_color(theme::line())
+            .shadow(theme::elev_2())
+            .text_color(theme::text())
+            .child(button(
+                "qxp-b",
+                "B",
+                |d| d.font_weight(gpui::FontWeight::BOLD),
+                |e, cx| e.wrap_selection("**", cx),
+            ))
+            .child(button("qxp-i", "I", gpui::Styled::italic, |e, cx| {
+                e.wrap_selection("*", cx);
+            }))
+            .child(button("qxp-s", "S", gpui::Styled::line_through, |e, cx| {
+                e.wrap_selection("~~", cx);
+            }))
+            .child(button(
+                "qxp-c",
+                "</>",
+                |d| d.text_size(theme::fs_12()),
+                |e, cx| e.wrap_selection("`", cx),
+            ))
+            .child(button(
+                "qxp-h",
+                "H",
+                |d| d.font_weight(theme::FW_STRONG),
+                |e, cx| e.prefix_lines("## ", cx),
+            ))
+            .child(button(
+                "qxp-l",
+                "\u{2022}",
+                |d| d,
+                |e, cx| e.prefix_lines("- ", cx),
+            ))
+            .child(button("qxp-k", "\u{1f517}", |d| d, Self::link_selection))
+            .into_any_element()
+    }
+
+    /// One button of the bar, with its name as a tooltip.
+    fn tool(
+        id: &'static str,
+        icon: Icon,
+        label: String,
+        lit: bool,
+        cx: &mut Context<Self>,
+        run: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> impl IntoElement {
+        IconButton::new(id, icon, label.clone())
+            .selected(lit)
+            .into_div()
+            .tooltip_below(label)
+            .on_click(cx.listener(move |this, _, window, cx| run(this, window, cx)))
+    }
+
+    /// The file's tools, at the end of the pane row where a folder has its own (the path bar,
+    /// with the file as its last piece, is the folder's: `Explorer::render_editor_path_row`).
+    pub(crate) fn render_tools(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let numbers = setting(cx, |s| s.qxp_line_numbers);
+        let search = self.find.as_ref().map(|(input, _)| {
+            div()
+                .w(theme::scaled_px(200.))
+                .child(field(input, window, cx))
+        });
+        let note = self.note();
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(theme::s_4())
+            .child(
+                div()
+                    .max_w(theme::scaled_px(180.))
+                    .truncate()
+                    .text_size(theme::fs_12())
+                    .text_color(theme::text_muted())
+                    .child(note),
+            )
+            .children(search)
+            .child(Self::tool(
+                "qxp-find",
+                Icon::Search,
+                t!("qxp.editor.find").into_owned(),
+                self.find.is_some(),
+                cx,
+                |this, window, cx| {
+                    if this.find.take().is_some() {
+                        window.focus(&this.focus, cx);
+                        cx.notify();
+                    } else {
+                        this.open_find(&Find, window, cx);
+                    }
+                },
+            ))
+            .child(Self::tool(
+                "qxp-save",
+                Icon::Check,
+                t!("qxp.unsaved.save").into_owned(),
+                false,
+                cx,
+                |this, _, cx| this.save(cx),
+            ))
+            .child(Self::tool(
+                "qxp-undo",
+                Icon::Undo,
+                t!("menu.undo").into_owned(),
+                false,
+                cx,
+                |this, _, cx| this.undo(false, cx),
+            ))
+            .child(Self::tool(
+                "qxp-redo",
+                Icon::Redo,
+                t!("qxp.editor.redo").into_owned(),
+                false,
+                cx,
+                |this, _, cx| this.undo(true, cx),
+            ))
+            .children(self.is_json().then(|| {
+                Self::tool(
+                    "qxp-format",
+                    Icon::Density,
+                    t!("qxp.editor.format").into_owned(),
+                    false,
+                    cx,
+                    |this, _, cx| this.format_json(cx),
+                )
+            }))
+            .child(Self::tool(
+                "qxp-numbers",
+                Icon::ViewList,
+                t!("qxp.settings.line_numbers").into_owned(),
+                numbers,
+                cx,
+                |_, _, cx| {
+                    crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
+                        s.update(|st| st.qxp_line_numbers = !st.qxp_line_numbers, cx);
+                    });
+                    cx.notify();
+                },
+            ))
+            .into_any_element()
+    }
+
     fn offset_at(&self, position: Point<Pixels>) -> usize {
-        let (first, lines) = &self.shown;
+        let (first, rows) = &self.shown;
         let row = ((position.y - self.bounds.top() + self.scroll.y) / self.line_height).max(0.);
         let row = (row as usize)
             .saturating_sub(*first)
-            .min(lines.len().saturating_sub(1));
-        lines.get(row).map_or(0, |(start, line)| {
-            let x = position.x - self.bounds.left() - self.gutter - px(PAD) + self.scroll.x;
-            start + line.closest_index_for_x(x)
+            .min(rows.len().saturating_sub(1));
+        rows.get(row).map_or(0, |r| {
+            let x = position.x - self.bounds.left() - self.gutter - px(PAD) + r.x0;
+            let at = r.line_start + r.layout.closest_index_for_x(x);
+            let end = if r.last {
+                r.range.end
+            } else {
+                self.buffer.prev(r.range.end)
+            };
+            at.clamp(r.range.start, end)
         })
     }
 
@@ -465,16 +863,15 @@ impl Editor {
 
     fn wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let delta = event.delta.pixel_delta(self.line_height);
-        let height = self.line_height * self.buffer.lines().len() as f32;
-        self.scroll.x = (self.scroll.x - delta.x).max(px(0.));
+        let height = self.line_height * self.rows.len() as f32;
         self.scroll.y = (self.scroll.y - delta.y)
             .min(height - self.line_height)
             .max(px(0.));
         cx.notify();
     }
 
-    /// Lays out and paints the lines on screen, the selection and the caret.
-    #[expect(clippy::too_many_lines, reason = "one pass over the visible lines")]
+    /// Lays out and paints the rows on screen, the selection and the caret.
+    #[expect(clippy::too_many_lines, reason = "one pass over the visible rows")]
     fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         window.handle_input(
             &self.focus,
@@ -491,25 +888,80 @@ impl Editor {
         let height = window.line_height() * scale;
         self.bounds = bounds;
         self.line_height = height;
+        let shape_text = |text: String, window: &mut Window| {
+            let run = TextRun {
+                len: text.len(),
+                font: style.font(),
+                color: theme::text_muted().into(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            window
+                .text_system()
+                .shape_line(text.into(), font_size, &[run], None)
+        };
+        let number = |n: usize, window: &mut Window| shape_text(n.to_string(), window);
+        self.gutter = if setting(cx, |s| s.qxp_line_numbers) {
+            number(self.buffer.lines().len(), window).width + px(PAD)
+        } else {
+            px(0.)
+        };
+        let gutter = self.gutter;
+        // Monospace: the width of a character gives the columns that fit.
+        let sample = "Esto es un párrafo muy largo escrito en una sola línea mWi0.";
+        let cell = (shape_text(sample.to_owned(), window).width / sample.chars().count() as f32)
+            .max(px(1.));
+        let room = bounds.size.width - gutter - px(PAD * 2.);
+        self.cols = ((room / cell) as usize).max(8);
+        self.relayout();
+        self.scroll.x = px(0.);
         let all = self.buffer.lines();
-        let caret = self.buffer.caret();
-        let caret_line = all.partition_point(|l| l.start <= caret).saturating_sub(1);
-        if self.follow {
-            let top = height * caret_line as f32;
-            self.scroll.y = self
-                .scroll
-                .y
-                .min(top)
-                .max(top + height - bounds.size.height);
-            self.scroll.y = self.scroll.y.max(px(0.));
-        }
+        let markdown = self.markdown;
         let mut highlight = self.highlight.take();
         let mut shape = |row: usize, window: &mut Window| {
             let range = all[row].clone();
             let spans = highlight
                 .as_mut()
+                .filter(|_| !markdown)
                 .map_or(&[][..], |h| h.spans(self.buffer.text(), &all, row));
             let text = self.buffer.text()[range].replace(['\t', '\r'], " ");
+            if markdown {
+                let runs: Vec<TextRun> = markdown::looks(&text)
+                    .into_iter()
+                    .map(|(span, look)| TextRun {
+                        len: span.len(),
+                        font: gpui::Font {
+                            weight: if look.bold {
+                                gpui::FontWeight::BOLD
+                            } else {
+                                gpui::FontWeight::NORMAL
+                            },
+                            style: if look.italic {
+                                gpui::FontStyle::Italic
+                            } else {
+                                gpui::FontStyle::Normal
+                            },
+                            ..style.font()
+                        },
+                        color: if look.dim {
+                            theme::text_subtle().into()
+                        } else if look.heading {
+                            theme::signal().into()
+                        } else if look.code {
+                            Kind::Str.color()
+                        } else {
+                            style.color
+                        },
+                        background_color: look.code.then(|| theme::wash().into()),
+                        underline: None,
+                        strikethrough: None,
+                    })
+                    .collect();
+                return window
+                    .text_system()
+                    .shape_line(text.into(), font_size, &runs, None);
+            }
             let run = |len: usize, color: gpui::Hsla| TextRun {
                 len,
                 font: style.font(),
@@ -534,61 +986,50 @@ impl Editor {
                 .text_system()
                 .shape_line(text.into(), font_size, &runs, None)
         };
-        let number = |n: usize, window: &mut Window| {
-            let text = n.to_string();
-            let run = TextRun {
-                len: text.len(),
-                font: style.font(),
-                color: theme::text_muted().into(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            window
-                .text_system()
-                .shape_line(text.into(), font_size, &[run], None)
-        };
-        self.gutter = if setting(cx, |s| s.qxp_line_numbers) {
-            number(all.len(), window).width + px(PAD)
-        } else {
-            px(0.)
-        };
-        let gutter = self.gutter;
+        let rows = std::mem::take(&mut self.rows);
+        let caret = self.buffer.caret();
+        let caret_row = rows
+            .partition_point(|r| r.range.start <= caret)
+            .saturating_sub(1);
         if self.follow {
-            let line = shape(caret_line, window);
-            let x = line.x_for_index(caret - all[caret_line].start);
-            let room = bounds.size.width - gutter - px(PAD * 2.);
-            self.scroll.x = self.scroll.x.min(x).max(x - room).max(px(0.));
+            let top = height * caret_row as f32;
+            self.scroll.y = self
+                .scroll
+                .y
+                .min(top)
+                .max(top + height - bounds.size.height)
+                .max(px(0.));
             self.follow = false;
         }
-        let first = ((self.scroll.y / height) as usize).min(all.len() - 1);
-        let last = (first + (bounds.size.height / height) as usize + 2).min(all.len());
+        let first = ((self.scroll.y / height) as usize).min(rows.len() - 1);
+        let last = (first + (bounds.size.height / height) as usize + 2).min(rows.len());
         let selection = self.buffer.selection();
         let focused = self.focus.is_focused(window);
         let bracket = self.buffer.matching_bracket();
         let mut shown = Vec::with_capacity(last - first);
-        for (row, range) in all[first..last].iter().enumerate() {
-            let line = shape(first + row, window);
+        let mut layout: Option<(usize, ShapedLine)> = None;
+        for (i, row) in rows[first..last].iter().enumerate() {
+            let line = match &layout {
+                Some((n, line)) if *n == row.line => line.clone(),
+                _ => {
+                    let line = shape(row.line, window);
+                    layout = Some((row.line, line.clone()));
+                    line
+                }
+            };
+            let range = &row.range;
+            let x0 = line.x_for_index(range.start - row.line_start);
+            let at_x = |at: usize| line.x_for_index(at - row.line_start) - x0;
             let origin = point(
-                bounds.left() + gutter + px(PAD) - self.scroll.x,
-                bounds.top() + height * (first + row) as f32 - self.scroll.y,
+                bounds.left() + gutter + px(PAD),
+                bounds.top() + height * (first + i) as f32 - self.scroll.y,
             );
             let start = selection.start.clamp(range.start, range.end);
             let end = selection.end.clamp(range.start, range.end);
-            let past_end = selection.start <= range.end && selection.end > range.end;
-            if caret_line == first + row && selection.is_empty() && focused {
-                window.paint_quad(fill(
-                    Bounds::new(
-                        point(bounds.left(), origin.y),
-                        size(bounds.size.width, height),
-                    ),
-                    theme::wash(),
-                ));
-            }
+            let past_end = row.last && selection.start <= range.end && selection.end > range.end;
             for at in bracket.into_iter().flat_map(|(a, b)| [a, b]) {
                 if (range.start..range.end).contains(&at) {
-                    let from = line.x_for_index(at - range.start);
-                    let to = line.x_for_index(at + 1 - range.start);
+                    let (from, to) = (at_x(at), at_x(at + 1));
                     window.paint_quad(fill(
                         Bounds::new(origin + point(from, px(0.)), size(to - from, height)),
                         theme::wash_strong(),
@@ -596,29 +1037,46 @@ impl Editor {
                 }
             }
             if start < end || past_end {
-                let from = line.x_for_index(start - range.start);
-                let to =
-                    line.x_for_index(end - range.start) + if past_end { px(6.) } else { px(0.) };
+                let from = at_x(start);
+                let to = at_x(end) + if past_end { px(6.) } else { px(0.) };
                 window.paint_quad(fill(
                     Bounds::new(origin + point(from, px(0.)), size(to - from, height)),
                     theme::selection(),
                 ));
             }
-            if let Err(err) = line.paint(origin, height, gpui::TextAlign::Left, None, window, cx) {
-                log::warn!("editor line: {err}");
-            }
-            if focused && caret_line == first + row {
-                let x = line.x_for_index(caret - range.start);
+            // The whole line is painted, shifted to this row's part and cut to the row's end.
+            let mask = gpui::ContentMask {
+                bounds: Bounds::new(origin, size(at_x(range.end), height)),
+            };
+            window.with_content_mask(Some(mask), |window| {
+                if let Err(err) = line.paint(
+                    origin - point(x0, px(0.)),
+                    height,
+                    gpui::TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                ) {
+                    log::warn!("editor line: {err}");
+                }
+            });
+            if focused && caret_row == first + i {
                 window.paint_quad(fill(
-                    Bounds::new(origin + point(x, px(0.)), size(px(1.5), height)),
+                    Bounds::new(origin + point(at_x(caret), px(0.)), size(px(1.5), height)),
                     theme::text(),
                 ));
             }
-            shown.push((range.start, line));
+            shown.push(Shown {
+                range: range.clone(),
+                line_start: row.line_start,
+                last: row.last,
+                layout: line.clone(),
+                x0,
+            });
         }
         drop(shape);
         self.highlight = highlight;
-        // Over the text scrolled sideways under it.
+        // Over the text, which the row's edge may leave under it.
         if gutter > px(0.) {
             window.paint_quad(fill(
                 Bounds::new(
@@ -627,17 +1085,54 @@ impl Editor {
                 ),
                 theme::paper(),
             ));
-            for row in first..last {
-                let n = number(row + 1, window);
+            for (i, row) in rows[first..last].iter().enumerate() {
+                if row.range.start != row.line_start {
+                    continue;
+                }
+                let n = number(row.line + 1, window);
                 let origin = point(
                     bounds.left() + gutter - n.width,
-                    bounds.top() + height * row as f32 - self.scroll.y,
+                    bounds.top() + height * (first + i) as f32 - self.scroll.y,
                 );
                 if let Err(err) = n.paint(origin, height, gpui::TextAlign::Left, None, window, cx) {
                     log::warn!("editor line number: {err}");
                 }
             }
         }
+        // The selection's tools, under its last row (over its first when there is no room below).
+        let tools_at = (self.markdown && !selection.is_empty())
+            .then(|| {
+                let row = |at: usize| rows.partition_point(|r| r.range.start <= at) - 1;
+                let y = |r: usize| height * r as f32 - self.scroll.y;
+                // A selection ending on a line's start does not reach into that line.
+                let (from, to) = (row(selection.start), row(selection.end - 1));
+                let below = y(to + 1);
+                let above = y(from) - px(TOOLS_H);
+                let y = if below >= px(0.) && below + px(TOOLS_H) <= bounds.size.height {
+                    below
+                } else if above >= px(0.) && above < bounds.size.height {
+                    above
+                } else {
+                    return None;
+                };
+                let x = from
+                    .checked_sub(first)
+                    .and_then(|i| shown.get(i))
+                    .map_or(px(0.), |s| {
+                        s.layout.x_for_index(selection.start - s.line_start) - s.x0
+                    });
+                let left = gutter + px(PAD);
+                Some(point(
+                    (left + x).min(bounds.size.width - px(TOOLS_W)).max(left),
+                    y,
+                ))
+            })
+            .flatten();
+        if self.tools_at != tools_at {
+            self.tools_at = tools_at;
+            window.on_next_frame(|window, _| window.refresh());
+        }
+        self.rows = rows;
         self.shown = (first, shown);
     }
 
@@ -748,14 +1243,8 @@ impl Focusable for Editor {
 }
 
 impl Render for Editor {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this: Entity<Self> = cx.entity();
-        let format = self.format.map_or("", |f| f.encoding.label());
-        let dirty = if self.dirty() {
-            t!("qxp.editor.unsaved").into_owned()
-        } else {
-            String::new()
-        };
         div()
             .size_full()
             .flex()
@@ -763,25 +1252,8 @@ impl Render for Editor {
             .text_color(theme::text())
             .child(
                 div()
-                    .flex()
-                    .gap(theme::s_8())
-                    .p(theme::s_8())
-                    .text_color(theme::text_muted())
-                    .child(self.path.display().to_string())
-                    .child(format)
-                    .child(dirty)
-                    .child(self.status.clone()),
-            )
-            .children(self.find.as_ref().map(|(input, _)| {
-                div()
-                    .flex_none()
-                    .px(theme::s_8())
-                    .pb(theme::s_4())
-                    .child(field(input, window, cx))
-            }))
-            .child(
-                div()
                     .id("qxp-editor")
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
@@ -807,6 +1279,11 @@ impl Render for Editor {
                             },
                         )
                         .size_full(),
+                    )
+                    .children(
+                        self.tools_at
+                            .filter(|_| self.markdown && !self.buffer.selection().is_empty())
+                            .map(|at| Self::render_selection_tools(at, cx)),
                     ),
             )
     }

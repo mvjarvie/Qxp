@@ -34,6 +34,40 @@ fn opening_a_text_file_edits_it_and_ctrl_s_saves_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_minified_json_is_laid_out_and_stays_unchanged_on_disk(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.json");
+    let text = format!(
+        r#"{{"b":1,"a":[{{}},"{}, {{x}} \\\" :"]}}"#,
+        "y".repeat(130)
+    );
+    std::fs::write(&file, &text).unwrap();
+    let fs = FakeFs::new();
+    fs.insert_many(dir.path(), 0);
+    fs.add_file(dir.path(), "a.json", 8);
+    let start = dir.path().to_str().unwrap().to_owned();
+    let (ws, cx) = setup_workspace(cx, fs, &start);
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "folder", loaded(&start));
+
+    cx.update(|_, cx| cx.set_global(crate::qxp::OpenDocuments));
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text, "only read");
+    cx.simulate_keystrokes("ctrl-s ctrl-w");
+    cx.run_until_parked();
+    assert!(!ws.update(cx, |ws, _| ws.editor_open()), "nothing to ask");
+    // Ctrl+S was the one to write it laid out, keys in their order.
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        saved.starts_with("{\n  \"b\": 1,\n  \"a\": [\n    {},\n"),
+        "{saved}"
+    );
+    let value = |t: &str| serde_json::from_str::<serde_json::Value>(t).unwrap();
+    assert_eq!(value(&saved), value(&text));
+}
+
+#[gpui::test]
 fn closing_an_edited_tab_asks_first(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("nota.txt");

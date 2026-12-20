@@ -432,6 +432,19 @@ impl Workspace {
         } else {
             content
         };
+        // Qxp: the paper reaches the window's right and bottom edges.
+        let content = if crate::qxp::bar::enabled() {
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .mr(-theme::paper_gap())
+                .mb(-theme::paper_gap())
+                .child(content)
+                .into_any_element()
+        } else {
+            content
+        };
         // While the layout editor is open, its dock under the content, which it pushes up
         // (`edit_layout.rs`).
         let content = match self.render_layout_dock(window, cx) {

@@ -236,30 +236,62 @@ impl Workspace {
         )
     }
 
-    /// Framed like What's new: a title row with the window buttons, the editor on the paper.
+    /// The paper holds it all: the pane's own path bar with the file as its last piece (Back,
+    /// where a folder has Up, and the file's tools beside it), then the editor.
     pub(crate) fn render_editor_page(
         &self,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let page = self.shown_editor()?;
-        let top_bar = div()
-            .h(theme::h_bar())
+        let under = self
+            .tabs
+            .iter()
+            .flat_map(|t| t.panes.iter())
+            .find(|p| p.view.entity_id() == page.owner.view)?
+            .view
+            .clone();
+        // With the tabs in the title bar, its row has the window buttons.
+        let trailing = (!Self::tabs_in_title(cx)).then(|| {
+            let buttons = if crate::qxp::bar::enabled() {
+                crate::qxp::bar::window_corner(window, theme::surface()).into_any_element()
+            } else {
+                crate::explorer::caption_buttons(window).into_any_element()
+            };
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .child(
+                    super::drag_area("qxp-editor-drag", cx)
+                        .w(theme::s_32())
+                        .h_full(),
+                )
+                .child(buttons)
+                .into_any_element()
+        });
+        // Back is closing: it saves, asks or leaves the text, as Ctrl+W does.
+        let back = div()
             .flex_none()
             .flex()
             .items_center()
-            .gap(theme::s_2())
-            .pr(theme::s_8())
+            .gap(theme::s_4())
             .children(Self::page_lead(cx))
-            .child(
-                div()
-                    .flex_none()
-                    .px(theme::s_8())
-                    .font_weight(theme::FW_STRONG)
-                    .child(page.name()),
-            )
-            .child(super::drag_area("qxp-editor-drag", cx).flex_1().h_full())
-            .children(Self::page_caption(window, cx));
+            .child(crate::explorer::ghost_button(
+                "qxp-back",
+                crate::assets::Icon::ArrowUp,
+                true,
+                t!("nav.up"),
+                cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.close_active(&super::CloseTab, window, cx);
+                }),
+            ))
+            .into_any_element();
+        let tools = page.view.update(cx, |e, cx| e.render_tools(window, cx));
+        let file = page.view.read(cx).path.clone();
+        let row = under.update(cx, |e, cx| {
+            e.render_editor_path_row(file, back, tools, trailing, window, cx)
+        });
         Some(
             div()
                 .flex_1()
@@ -267,10 +299,11 @@ impl Workspace {
                 .h_full()
                 .flex()
                 .flex_col()
-                .child(top_bar)
                 .children(self.tab_strip_under_bar(window, cx))
                 .child(
                     div()
+                        .flex()
+                        .flex_col()
                         .flex_1()
                         .min_h_0()
                         .mr(theme::paper_gap())
@@ -279,7 +312,8 @@ impl Workspace {
                         .bg(theme::paper())
                         .shadow(theme::elev_2())
                         .overflow_hidden()
-                        .child(page.view.clone()),
+                        .child(row)
+                        .child(div().flex_1().min_h_0().child(page.view.clone())),
                 )
                 .into_any_element(),
         )

@@ -232,7 +232,14 @@ impl Workspace {
                     // Back to the sidebar, as at the end of the strip's own row.
                     .child(super::sidebar::tab_layout_button(true))
                     .children(ops)
-                    .child(crate::explorer::caption_buttons(window))
+                    .map(|d| {
+                        if crate::qxp::bar::enabled() {
+                            let over = theme::frame_solid();
+                            d.child(crate::qxp::bar::window_corner(window, over))
+                        } else {
+                            d.child(crate::explorer::caption_buttons(window))
+                        }
+                    })
                     .child(
                         drag_area("title-end", cx)
                             .debug_selector(|| "title-end".to_owned())

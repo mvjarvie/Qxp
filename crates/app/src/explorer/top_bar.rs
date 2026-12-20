@@ -29,6 +29,7 @@
 //! never on the folder shown (see `explorer/fold.rs`).
 
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -84,7 +85,8 @@ pub(crate) fn tabs_in_title_bar(cx: &gpui::App) -> bool {
 /// [`tabs_in_title_bar`] for `settings`.
 pub(crate) fn tabs_in_title_bar_of(settings: &crate::settings::Settings) -> bool {
     settings.tab_layout == crate::settings::TabLayout::Horizontal
-        && settings.tab_strip_place == crate::settings::TabStripPlace::TitleBar
+        && (settings.tab_strip_place == crate::settings::TabStripPlace::TitleBar
+            || crate::qxp::bar::enabled())
 }
 
 /// Where the active pane's path box was drawn last, and its pane bar. The pages with a search box
@@ -599,8 +601,15 @@ impl Explorer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let compact_top = crate::qxp::bar::compact_in(cx);
+        // The rightmost pane's bar ends with the window's buttons.
+        let ends_window = compact_top && (!self.pane.split || self.pane.pair_toggles);
+        let ops = ends_window
+            .then(|| self.render_title_ops(window, cx))
+            .flatten();
         // The bar is the pane's own again, not Home's.
         self.path_bar.home = None;
+        self.path_bar.file = None;
         // From a drive's root Up goes to Home (#878).
         let can_up = self.can_go_up(cx);
         // How the row fits (#388, #474, #528), from the pane's width alone: the path bar keeps
@@ -672,9 +681,18 @@ impl Explorer {
             .flex_none()
             .items_center()
             .gap(theme::s_4())
-            .h(theme::h_ctx())
+            .h(if compact_top {
+                theme::h_bar()
+            } else {
+                theme::h_ctx()
+            })
             .pl(theme::s_8())
             .pr(theme::s_12())
+            // The bar is the window's top: its free room drags the window.
+            .when(compact_top, |d| {
+                d.relative()
+                    .children(Self::title_drag_bands(theme::h_ctl() * 4., cx))
+            })
             .child(up)
             .child(
                 div()
@@ -695,6 +713,11 @@ impl Explorer {
             .child(info)
             .child(super::view::buttons::vertical_divider())
             .child(view)
+            .when(ends_window, |d| {
+                d.child(Self::title_drag("bar-drag", cx).w(theme::s_32()))
+                    .children(ops)
+                    .child(crate::qxp::bar::window_corner(window, theme::surface()))
+            })
             .into_any_element()
     }
 
@@ -713,6 +736,7 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.path_bar.home = Some(home);
+        self.path_bar.file = None;
         let path = self.render_path_slot(false, false, window, cx);
         let overlays = self.render_path_overlays(window, cx);
         let up = super::ghost_button(
@@ -757,6 +781,40 @@ impl Explorer {
                 .into_any_element(),
             None => row.into_any_element(),
         }
+    }
+
+    /// The editor's first row (Qxp): the pane row's path bar with the file as its last piece,
+    /// Back (what Up is in a folder) before it, and the file's `tools` and the window's
+    /// `trailing` buttons after it, drawn by the workspace over this pane.
+    pub(crate) fn render_editor_path_row(
+        &mut self,
+        file: PathBuf,
+        back: AnyElement,
+        tools: AnyElement,
+        trailing: Option<AnyElement>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.path_bar.file = Some(file);
+        self.path_bar.home = None;
+        let path = self.render_path_slot(false, false, window, cx);
+        let overlays = self.render_path_overlays(window, cx);
+        div()
+            .id("editor-path-row")
+            .a11y(gpui::Role::Toolbar, t!("a11y.toolbar"))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(theme::s_4())
+            .h(theme::h_ctx())
+            .pl(theme::s_8())
+            .pr(theme::s_12())
+            .child(back)
+            .child(div().flex().flex_1().min_w(path_min()).h_full().child(path))
+            .child(tools)
+            .children(trailing)
+            .children(overlays)
+            .into_any_element()
     }
 
     // ───────────────────────── The search in the path box ─────────────────────────

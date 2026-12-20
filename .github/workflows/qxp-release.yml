@@ -34,7 +34,7 @@ jobs:
           asset="arke-$version.exe" # the updater looks for this name
           cp target/release/arke.exe "$asset"
           # MSYS would turn the /D switches into paths
-          MSYS2_ARG_CONV_EXCL='*' "$ISCC" "/DAppVersion=$version" /DArch=x64 "/DSourceExe=..\\$asset" "/O.." 'installer\arke.iss'
+          MSYS2_ARG_CONV_EXCL='*' "$ISCC" "/DAppVersion=$version" /DArch=x64 "/DSourceExe=..\\$asset" "/O." 'installer\arke.iss'
           cargo install --locked rsign2
           printf '%s\n' "$KEY" > "$RUNNER_TEMP/update.key"
           for f in "$asset" "arke-$version-setup.exe"; do
