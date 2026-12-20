@@ -381,6 +381,14 @@ impl Workspace {
         if ix >= self.tabs.len() {
             return;
         }
+        let views: Vec<_> = self.tabs[ix]
+            .panes
+            .iter()
+            .map(|p| p.view.entity_id())
+            .collect();
+        if self.hold_unsaved(&views, None, window, cx) {
+            return;
+        }
         if self.tabs.len() == 1 {
             // By default the last tab closes the window, like File Explorer and browsers (#98).
             // The session keeps it, Home included, for the next start. The setting can keep the
@@ -693,6 +701,19 @@ impl Workspace {
         {
             return;
         }
+        // Qxp: a file with unsaved changes is asked about, and closes on its own with the answer.
+        let mut spared: Vec<(u64, Vec<gpui::EntityId>)> = self
+            .tabs
+            .iter()
+            .filter(|t| !t.pinned && doomed.contains(&t.id))
+            .map(|t| (t.id, t.panes.iter().map(|p| p.view.entity_id()).collect()))
+            .collect();
+        spared.retain(|(_, views)| self.hold_unsaved(views, None, window, cx));
+        let doomed: Vec<u64> = doomed
+            .iter()
+            .copied()
+            .filter(|id| !spared.iter().any(|(s, _)| s == id))
+            .collect();
         let active_id = self.tabs[self.active].id;
         // Close from the back so indices stay valid; the first closed is restored last.
         for ix in (0..self.tabs.len()).rev() {
@@ -845,6 +866,13 @@ impl Workspace {
             return;
         };
         let side = side.min(1);
+        let view = tab.panes[side].view.entity_id();
+        if self.hold_unsaved(&[view], Some(side), window, cx) {
+            return;
+        }
+        let Some(tab) = self.tabs.get(tab_ix) else {
+            return;
+        };
         if let Some(path) = tab.panes[side]
             .view
             .read(cx)

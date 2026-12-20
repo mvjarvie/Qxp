@@ -404,6 +404,19 @@ const SURFACES: &[Surface] = &[
         sources: &["dialog:archive-password"],
     },
     Surface {
+        name: "unsaved changes",
+        kind: Kind::Dialog,
+        open: |ws, cx| {
+            let file = std::env::temp_dir().join("qxp-unsaved-surface.txt");
+            std::fs::write(&file, "uno").unwrap();
+            ws.update_in(cx, |ws, window, cx| ws.edit_file(file, window, cx));
+            cx.run_until_parked();
+            cx.simulate_input("x");
+            cx.simulate_keystrokes("ctrl-w");
+        },
+        sources: &["dialog:qxp-unsaved"],
+    },
+    Surface {
         name: "empty the Recycle Bin",
         kind: Kind::Dialog,
         open: |ws, cx| {
@@ -1343,6 +1356,7 @@ keyboard_reach_tests! {
     name_conflict_by_keyboard => "name conflict",
     network_drive_by_keyboard => "network drive",
     archive_password_by_keyboard => "archive password",
+    unsaved_changes_by_keyboard => "unsaved changes",
     empty_bin_by_keyboard => "empty the Recycle Bin",
     workspaces_by_keyboard => "workspaces",
     #[cfg_attr(not(windows), ignore = "the uninstaller is Windows only")]

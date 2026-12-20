@@ -1,4 +1,4 @@
-﻿; Arke's installer (Inno Setup 6.7.4 or later; 6.6 brought dark mode).
+﻿; Qxp's installer (Inno Setup 6.7.4 or later; 6.6 brought dark mode).
 ;
 ;   iscc /DAppVersion=0.4.0 /DArch=x64 /DSourceExe=..\dist\arke-0.4.0.exe /O..\dist installer\arke.iss
 ;
@@ -37,7 +37,7 @@
 
 ; 6.7.0 to 6.7.3 pass RedirectionGuard on to the programs [Run] starts (see above).
 #if Ver < EncodeVer(6,7,4)
-  #error Inno Setup 6.7.4 or later is needed (6.7.0 to 6.7.3 pass RedirectionGuard on to Arke, #406)
+  #error Inno Setup 6.7.4 or later is needed (6.7.0 to 6.7.3 pass RedirectionGuard on to Qxp, #406)
 #endif
 
 #ifndef AppVersion
@@ -51,7 +51,7 @@
   #define WizardMode "dynamic"
 #endif
 #ifndef SourceExe
-  #error Pass /DSourceExe=<path to arke.exe>
+  #error Pass /DSourceExe=<path to qxp.exe>
 #endif
 #if Arch == "arm64"
   #define ArchSuffix "-arm64"
@@ -62,18 +62,18 @@
 #endif
 
 [Setup]
-AppId={{3593FF9D-559F-4CAF-98F5-21A310C846D4}
-AppName=Arke
+AppId={{B5D0E2BC-0EF4-4C4C-959A-04A3A1F835B6}
+AppName=Qxp
 AppVersion={#AppVersion}
-AppVerName=Arke {#AppVersion}
-AppPublisher=Arke contributors
-AppPublisherURL=https://github.com/Koimsurai/Arke
-AppSupportURL=https://github.com/Koimsurai/Arke/issues
-AppUpdatesURL=https://github.com/Koimsurai/Arke/releases
+AppVerName=Qxp {#AppVersion}
+AppPublisher=mvjarvie
+AppPublisherURL=https://github.com/mvjarvie/Qxp
+AppSupportURL=https://github.com/mvjarvie/Qxp/issues
+AppUpdatesURL=https://github.com/mvjarvie/Qxp/releases
 VersionInfoVersion={#Copy(AppVersion, 1, Pos("-", AppVersion + "-") - 1)}
-VersionInfoProductName=Arke
-VersionInfoDescription=Arke setup
-DefaultDirName={autopf}\Arke
+VersionInfoProductName=Qxp
+VersionInfoDescription=Qxp setup
+DefaultDirName={autopf}\Qxp
 DisableProgramGroupPage=yes
 DisableReadyPage=yes
 PrivilegesRequired=lowest
@@ -83,8 +83,8 @@ ArchitecturesInstallIn64BitMode={#ArchAllowed}
 MinVersion=10.0.17763
 OutputBaseFilename=arke-{#AppVersion}{#ArchSuffix}-setup
 SetupIconFile=..\crates\app\assets\brand\arke.ico
-UninstallDisplayIcon={app}\arke.exe
-UninstallDisplayName=Arke
+UninstallDisplayIcon={app}\qxp.exe
+UninstallDisplayName=Qxp
 WizardStyle=modern {#WizardMode}
 WizardSizePercent=100
 WizardImageFile=wizard-100.bmp,wizard-125.bmp,wizard-150.bmp,wizard-175.bmp,wizard-200.bmp
@@ -124,22 +124,22 @@ en.SelectTasksLabel2=Select the additional tasks you would like Setup to perform
 #if Arch == "arm64"
 ; What Setup says on a PC `ArchitecturesAllowed` leaves out (a Windows too old has a message of its
 ; own). Its usual text blames the version of Windows (#1507).
-en.WindowsVersionNotSupported=This is the ARM64 version of Arke, for Windows PCs with an ARM processor. This PC needs the other one: arke-setup.exe, on the same download page.
+en.WindowsVersionNotSupported=This is the ARM64 version of Qxp, for Windows PCs with an ARM processor. This PC needs the other one: arke-setup.exe, on the same download page.
 #if ZhTw
-zhtw.WindowsVersionNotSupported=這是 Arke 的 ARM64 版，給使用 ARM 處理器的 Windows 電腦。這台電腦要用另一個安裝檔：同一個下載頁的 arke-setup.exe。
+zhtw.WindowsVersionNotSupported=這是 Qxp 的 ARM64 版，給使用 ARM 處理器的 Windows 電腦。這台電腦要用另一個安裝檔：同一個下載頁的 arke-setup.exe。
 #endif
 #if ZhCn
-zhcn.WindowsVersionNotSupported=这是 Arke 的 ARM64 版，给使用 ARM 处理器的 Windows 电脑。这台电脑要用另一个安装包：同一个下载页的 arke-setup.exe。
+zhcn.WindowsVersionNotSupported=这是 Qxp 的 ARM64 版，给使用 ARM 处理器的 Windows 电脑。这台电脑要用另一个安装包：同一个下载页的 arke-setup.exe。
 #endif
 #endif
 
 [CustomMessages]
-en.KeepSettings=Keep your Arke settings, pinned folders and workspaces for next time?
+en.KeepSettings=Keep your Qxp settings, pinned folders and workspaces for next time?
 #if ZhTw
-zhtw.KeepSettings=要保留 Arke 的設定、釘選的資料夾和工作區，下次安裝時繼續使用嗎？
+zhtw.KeepSettings=要保留 Qxp 的設定、釘選的資料夾和工作區，下次安裝時繼續使用嗎？
 #endif
 #if ZhCn
-zhcn.KeepSettings=要保留 Arke 的设置、固定的文件夹和工作区，下次安装时继续使用吗？
+zhcn.KeepSettings=要保留 Qxp 的设置、固定的文件夹和工作区，下次安装时继续使用吗？
 #endif
 
 [Tasks]
@@ -148,20 +148,20 @@ zhcn.KeepSettings=要保留 Arke 的设置、固定的文件夹和工作区，�
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "arke.exe.new"; Flags: ignoreversion; AfterInstall: PutNewIn
+Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "qxp.exe.new"; Flags: ignoreversion; AfterInstall: PutNewIn
 
 [UninstallDelete]
 ; Setup only knows arke.exe.new.
-Type: files; Name: "{app}\arke.exe"
-Type: files; Name: "{app}\arke.exe.kept*"
+Type: files; Name: "{app}\qxp.exe"
+Type: files; Name: "{app}\qxp.exe.kept*"
 
 [Icons]
 ; The installed copy's AppUserModelID (`crates/platform/src/windows/app_id.rs`): pinned from
 ; these, Arke shares the taskbar button of its windows (#589).
 ; An update makes none (`Updating`): one the user deleted stays deleted, one they moved stays where
 ; it is, and one that is there isn't touched (it points at the same arke.exe).
-Name: "{autoprograms}\Arke"; Filename: "{app}\arke.exe"; AppUserModelID: "Koimsurai.Arke"; Check: IsFirstInstall
-Name: "{autodesktop}\Arke"; Filename: "{app}\arke.exe"; AppUserModelID: "Koimsurai.Arke"; Tasks: desktopicon; Check: IsFirstInstall
+Name: "{autoprograms}\Qxp"; Filename: "{app}\qxp.exe"; AppUserModelID: "Mvjarvie.Qxp"; Check: IsFirstInstall
+Name: "{autodesktop}\Qxp"; Filename: "{app}\qxp.exe"; AppUserModelID: "Mvjarvie.Qxp"; Tasks: desktopicon; Check: IsFirstInstall
 
 [Registry]
 ; All users only (#451): "Open folders in Arke" points folders at Arke's COM class from HKCU, but a
@@ -169,24 +169,24 @@ Name: "{autodesktop}\Arke"; Filename: "{app}\arke.exe"; AppUserModelID: "Koimsur
 ; registered". The class in HKLM lets it reach Arke; RunAs "Interactive User" makes COM start
 ; arke.exe as the signed-in user, never as administrator. On its own (the setting off) nothing uses
 ; it. Uninstalling deletes both keys.
-Root: HKLM; Subkey: "Software\Classes\CLSID\{{8F3B6C21-4E7A-4D2B-9C5E-A1D04F7E3340}"; ValueType: string; ValueName: ""; ValueData: "Arke"; Flags: uninsdeletekey; Check: IsAdminInstallMode
-Root: HKLM; Subkey: "Software\Classes\CLSID\{{8F3B6C21-4E7A-4D2B-9C5E-A1D04F7E3340}"; ValueType: string; ValueName: "AppID"; ValueData: "{{8F3B6C21-4E7A-4D2B-9C5E-A1D04F7E3340}"; Check: IsAdminInstallMode
-Root: HKLM; Subkey: "Software\Classes\CLSID\{{8F3B6C21-4E7A-4D2B-9C5E-A1D04F7E3340}\LocalServer32"; ValueType: string; ValueName: ""; ValueData: """{app}\arke.exe"""; Check: IsAdminInstallMode
-Root: HKLM; Subkey: "Software\Classes\AppID\{{8F3B6C21-4E7A-4D2B-9C5E-A1D04F7E3340}"; ValueType: string; ValueName: "RunAs"; ValueData: "Interactive User"; Flags: uninsdeletekey; Check: IsAdminInstallMode
+Root: HKLM; Subkey: "Software\Classes\CLSID\{{7595535D-4E6A-428B-80AD-A9991F2D2318}"; ValueType: string; ValueName: ""; ValueData: "Qxp"; Flags: uninsdeletekey; Check: IsAdminInstallMode
+Root: HKLM; Subkey: "Software\Classes\CLSID\{{7595535D-4E6A-428B-80AD-A9991F2D2318}"; ValueType: string; ValueName: "AppID"; ValueData: "{{7595535D-4E6A-428B-80AD-A9991F2D2318}"; Check: IsAdminInstallMode
+Root: HKLM; Subkey: "Software\Classes\CLSID\{{7595535D-4E6A-428B-80AD-A9991F2D2318}\LocalServer32"; ValueType: string; ValueName: ""; ValueData: """{app}\qxp.exe"""; Check: IsAdminInstallMode
+Root: HKLM; Subkey: "Software\Classes\AppID\{{7595535D-4E6A-428B-80AD-A9991F2D2318}"; ValueType: string; ValueName: "RunAs"; ValueData: "Interactive User"; Flags: uninsdeletekey; Check: IsAdminInstallMode
 
 [Run]
 ; Each Arke started here says so (`--from-setup`, and 0 in `--after-update 0`): it starts itself
 ; again through the desktop shell, or the programs it opens stay tied to Setup (#414).
-Filename: "{app}\arke.exe"; Parameters: "--from-setup"; Description: "{cm:LaunchProgram,Arke}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+Filename: "{app}\qxp.exe"; Parameters: "--from-setup"; Description: "{cm:LaunchProgram,Qxp}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 ; After an update Arke reopens the tabs that were open (`--after-update`; 0: the old process is
 ; already gone, there is nothing to wait for).
-Filename: "{app}\arke.exe"; Parameters: "--after-update 0"; Check: LaunchAfterUpdate; Flags: nowait runasoriginaluser
+Filename: "{app}\qxp.exe"; Parameters: "--after-update 0"; Check: LaunchAfterUpdate; Flags: nowait runasoriginaluser
 ; Updated while Arke ran in the background with no window open: back in the background.
-Filename: "{app}\arke.exe"; Parameters: "--from-setup --background"; Check: LaunchInBackground; Flags: nowait runasoriginaluser
+Filename: "{app}\qxp.exe"; Parameters: "--from-setup --background"; Check: LaunchInBackground; Flags: nowait runasoriginaluser
 
 [Code]
 const
-  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{3593FF9D-559F-4CAF-98F5-21A310C846D4}_is1';
+  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{B5D0E2BC-0EF4-4C4C-959A-04A3A1F835B6}_is1';
   { Setup's exit code when the old version is back although the files went in. }
   ExitPutBack = 100;
 
@@ -255,7 +255,7 @@ begin
 end;
 
 { Frees the name arke.exe.kept. What an update before left there is deleted, or moved aside while
-  something still runs from it; the next Arke that starts deletes those too
+  something still runs from it; the next Qxp that starts deletes those too
   (crates/app/src/update.rs, `clean_up_old`). }
 procedure FreeKept;
 var
@@ -294,8 +294,8 @@ end;
 
 { No Arke is left to open folders with: File Explorer opens them again, and Win+E. What
   `arke --restore-explorer` does, for when there is no program to run
-  (crates/core/src/folder_handler.rs). The setting and Arke's own record of what was there before
-  stay, so an Arke installed later takes folders over again. }
+  (crates/core/src/folder_handler.rs). The setting and Qxp's own record of what was there before
+  stay, so an Qxp installed later takes folders over again. }
 procedure HandFoldersBack;
 begin
   HandBack('Software\Classes\Folder\shell\open', 'Software\Classes\Folder');
@@ -310,7 +310,7 @@ var
   Code: Integer;
 begin
   Result := '';
-  Exe := ExpandConstant('{app}\arke.exe');
+  Exe := ExpandConstant('{app}\qxp.exe');
   Kept := Exe + '.kept';
   Updating := RegKeyExists(HKA, UninstallKey);
   if not RegQueryStringValue(HKA, UninstallKey, 'DisplayVersion', KeptVersion) then
@@ -362,7 +362,7 @@ begin
   { Arke would find the download again and put it in by itself, over and over. The file itself is
     in use while Setup runs. }
   Source := ExpandConstant('{srcexe}');
-  if Pos('\arke\updates\', Lowercase(Source)) > 0 then
+  if Pos('\qxp\updates\', Lowercase(Source)) > 0 then
   begin
     DeleteFile(Source + '.failed');
     RenameFile(Source + '.minisig', Source + '.failed');
@@ -379,9 +379,9 @@ begin
       Arguments := '--from-setup --background';
     ExecAsOriginalUser(Exe, Arguments, '', SW_SHOWNORMAL, ewNoWait, Code);
   end;
-  Log(Format('Arke was not installed. The version from before is there: %d', [Ord(Back)]));
-  if DirExists(ExpandConstant('{localappdata}\Arke')) then
-    FileCopy(ExpandConstant('{log}'), ExpandConstant('{localappdata}\Arke\setup-failed.log'), False);
+  Log(Format('Qxp was not installed. The version from before is there: %d', [Ord(Back)]));
+  if DirExists(ExpandConstant('{localappdata}\Qxp')) then
+    FileCopy(ExpandConstant('{log}'), ExpandConstant('{localappdata}\Qxp\setup-failed.log'), False);
 end;
 
 { The last thing Setup does, after a failure and a cancel too. }
@@ -430,13 +430,13 @@ begin
     Params := '--uninstall --quiet';
     if KeepSettings then
       Params := Params + ' --keep-settings';
-    Exec(ExpandConstant('{app}\arke.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated, Code);
+    Exec(ExpandConstant('{app}\qxp.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated, Code);
     { Arke has quit, but Windows may hold its exe a moment longer: wait until it can go. }
     for I := 1 to 30 do
     begin
-      if not FileExists(ExpandConstant('{app}\arke.exe')) then
+      if not FileExists(ExpandConstant('{app}\qxp.exe')) then
         Break;
-      if DeleteFile(ExpandConstant('{app}\arke.exe')) then
+      if DeleteFile(ExpandConstant('{app}\qxp.exe')) then
         Break;
       Sleep(500);
     end;
@@ -444,7 +444,7 @@ begin
   { There was no arke.exe to undo it (#1723): folders would stay with a program that is gone. }
   if CurUninstallStep = usPostUninstall then
   begin
-    Exe := ExpandConstant('{app}\arke.exe');
+    Exe := ExpandConstant('{app}\qxp.exe');
     if not FileExists(Exe) then
       HandFoldersBack;
   end;

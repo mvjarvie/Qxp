@@ -464,6 +464,7 @@ fn file(search: bool) -> Vec<MenuEntry> {
     let mut rows = vec![
         item(lab("open", t!("menu.open")), Some("Enter"), C::Open),
         item(t!("menu.open_as_folder"), None, C::OpenAsFolder),
+        item(t!("qxp.menu.edit"), Some("F4"), C::QxpEdit),
         MenuEntry::Separator,
     ];
     rows.extend(extract_rows());

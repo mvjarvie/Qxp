@@ -150,7 +150,7 @@ impl Machine {
 }
 
 /// The installer's entry in Settings > Apps (`AppId` in `installer/arke.iss`).
-const SETUP_UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{3593FF9D-559F-4CAF-98F5-21A310C846D4}_is1";
+const SETUP_UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{B5D0E2BC-0EF4-4C4C-959A-04A3A1F835B6}_is1";
 
 /// Other copies of Arke this user has: installed by the installer (for this user or for all
 /// users), by winget or by Scoop, in the usual per-user folder, or running now in this session
@@ -164,7 +164,7 @@ pub(crate) fn other_copies(exe: &Path) -> Vec<PathBuf> {
         .filter_map(|root| {
             crate::platform::windows::read_reg_string(root, SETUP_UNINSTALL_KEY, "InstallLocation")
         })
-        .map(|dir| PathBuf::from(dir).join("arke.exe"))
+        .map(|dir| PathBuf::from(dir).join("qxp.exe"))
         .collect();
     if let Some(local) = env("LOCALAPPDATA") {
         candidates.push(local.join(r"Programs\Qxp\qxp.exe"));

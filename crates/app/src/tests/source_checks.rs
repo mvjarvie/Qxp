@@ -931,6 +931,10 @@ fn every_place_that_takes_a_drop_is_listed() {
 /// `path NAME`; a key covers every static of that name in the file.
 const SHARED_STATE: &[(&str, &str)] = &[
     (
+        "qxp/highlight.rs SYNTAXES",
+        "parsed once from the binary, never changes",
+    ),
+    (
         "api.rs WINDOWS",
         "what the integration API reports of each window; never drawn",
     ),

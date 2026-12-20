@@ -32,3 +32,65 @@ fn opening_a_text_file_edits_it_and_ctrl_s_saves_it(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "uno\r\naño\r\nfin");
 }
+
+#[gpui::test]
+fn closing_an_edited_tab_asks_first(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("nota.txt");
+    std::fs::write(&file, "uno").unwrap();
+    let fs = FakeFs::new();
+    fs.insert_many(dir.path(), 0);
+    fs.add_file(dir.path(), "nota.txt", 3);
+    let start = dir.path().to_str().unwrap().to_owned();
+    let (ws, cx) = setup_workspace(cx, fs, &start);
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "folder", loaded(&start));
+
+    cx.update(|_, cx| cx.set_global(crate::qxp::OpenDocuments));
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("ctrl-w");
+    cx.run_until_parked();
+    assert!(ws.update(cx, |ws, _| ws.editor_open()), "the close waits");
+    cx.simulate_keystrokes("escape");
+    cx.simulate_input("y");
+    cx.simulate_keystrokes("ctrl-w");
+    cx.run_until_parked();
+    assert!(ws.update(cx, |ws, _| ws.editor_open()));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "uno");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(
+        !ws.update(cx, |ws, _| ws.editor_open()),
+        "Enter saves and closes"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "xyuno");
+}
+
+#[gpui::test]
+fn the_editor_takes_tab_find_and_comment_over_the_window(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.rs");
+    std::fs::write(&file, "uno\ndos\n").unwrap();
+    let fs = FakeFs::new();
+    fs.insert_many(dir.path(), 0);
+    fs.add_file(dir.path(), "a.rs", 8);
+    let start = dir.path().to_str().unwrap().to_owned();
+    let (ws, cx) = setup_workspace(cx, fs, &start);
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "folder", loaded(&start));
+
+    cx.update(|_, cx| cx.set_global(crate::qxp::OpenDocuments));
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-f");
+    cx.run_until_parked();
+    cx.simulate_input("DOS");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.simulate_input("tres");
+    cx.simulate_keystrokes("ctrl-/ home tab ctrl-s");
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "uno\n\t// tres\n");
+}

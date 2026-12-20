@@ -307,6 +307,13 @@ impl Explorer {
         if let Some(kept) = cloud {
             add_cloud_items(&mut entries, kept);
         }
+        if let [(path, false)] = targets.as_slice()
+            && crate::qxp::offers_edit(path, cx)
+        {
+            // Right under "Open".
+            let edit = item(t!("qxp.menu.edit"), Some("F4"), MenuCommand::QxpEdit);
+            entries.insert(1, edit);
+        }
         let entries = as_set(entries, extended, cx);
         let place = targets
             .first()
@@ -1257,6 +1264,7 @@ fn pref_key(entry: &MenuEntry) -> Option<&'static str> {
     use MenuCommand as C;
     match entry {
         MenuEntry::Item(item) => match item.command {
+            C::QxpEdit => Some("qxp_edit"),
             C::OpenInNewTab => Some("new_tab"),
             C::OpenInNewWindow => Some("new_window"),
             C::TogglePin => Some("pin"),
@@ -1381,6 +1389,7 @@ const fn local_only(command: &MenuCommand) -> bool {
             | C::ExtractHere
             | C::SetBackground
             | C::ImportSettings
+            | C::QxpEdit
             | C::RevealInExplorer
             | C::OpenInNewWindow
             | C::Properties

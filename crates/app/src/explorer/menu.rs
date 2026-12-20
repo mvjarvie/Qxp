@@ -210,6 +210,8 @@ pub(crate) enum MenuCommand {
     SetBackground,
     /// Import this `.json` as an Arke settings backup.
     ImportSettings,
+    /// Open this file in Qxp's editor.
+    QxpEdit,
     /// Path bar: copy the address as plain text, without quotes.
     CopyAddress,
     /// Path bar: switch to typing a path.
@@ -348,7 +350,7 @@ pub(crate) const fn glyph_for(command: MenuCommand) -> Option<Icon> {
         C::Cut | C::DropMove | C::MoveToPeer => Icon::Cut,
         C::Copy | C::CopyAddress | C::DropCopy | C::CopyToPeer | C::CopyText => Icon::Copy,
         C::Paste => Icon::Paste,
-        C::Rename | C::EditAddress => Icon::Rename,
+        C::Rename | C::EditAddress | C::QxpEdit => Icon::Rename,
         C::Delete | C::DeleteForever | C::ClearHistory | C::DropRecycle | C::DropDelete => {
             Icon::Trash
         }

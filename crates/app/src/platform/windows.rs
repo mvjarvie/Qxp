@@ -1183,6 +1183,17 @@ impl Shell for WinShell {
             !arke_core::fs::is_ui_thread(),
             "open must not run on the UI thread"
         );
+        // Windows has no "open" of its own for a `.ps1`, so a double click runs it, as the user's
+        // execution policy allows (a downloaded one is still refused).
+        if crate::qxp::has_extension(path, &["ps1"]) {
+            std::process::Command::new("powershell.exe")
+                // Left open, so what it says can be read.
+                .args(["-NoLogo", "-NoExit", "-File"])
+                .arg(path)
+                .current_dir(path.parent().unwrap_or(path))
+                .spawn()?;
+            return Ok(());
+        }
         // Past `MAX_PATH` ShellExecuteEx cuts the path, and `…\abcdefg.zip` was opened as `…\ab`
         // (#645): it gets a form short enough that keeps the file's own name.
         let shown = long_path::shell_form(path);

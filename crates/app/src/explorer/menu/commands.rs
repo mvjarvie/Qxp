@@ -219,6 +219,11 @@ impl Explorer {
                     }
                 });
             }
+            C::QxpEdit => {
+                if let Some((path, false)) = targets.into_iter().next() {
+                    let _ = self.events_tx.send(AppEvent::EditFile(path));
+                }
+            }
             C::OpenTerminal => self.open_terminal(&targets),
             C::Compress => self.start_compress(&targets, cx),
             C::MoveToNewFolder => self.move_into_new_folder(cx),

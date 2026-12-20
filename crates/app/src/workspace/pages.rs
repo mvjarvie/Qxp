@@ -62,6 +62,8 @@ pub(super) struct Pages {
     opener: Option<EntityId>,
     /// Qxp: files open in the editor.
     pub(crate) editors: Vec<super::qxp_page::EditorPage>,
+    /// Qxp: the question open over a close.
+    pub(crate) unsaved: Option<super::qxp_page::Unsaved>,
 }
 
 /// Which page a list view shows.
@@ -83,7 +85,7 @@ impl PageKind {
             Self::Home => rust_i18n::t!("home.title"),
             Self::WhatsNew => rust_i18n::t!("whats_new.title"),
             Self::Welcome => rust_i18n::t!("onboarding.welcome"),
-            Self::Editor => "Editor".into(),
+            Self::Editor => rust_i18n::t!("qxp.editor.title"),
         };
         title.into_owned()
     }

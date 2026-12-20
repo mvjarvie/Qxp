@@ -161,6 +161,7 @@ const fn entry(key: &'static str, icon: Icon, label: &'static [&'static str]) ->
 /// The entries, in `menu_layout::ENTRIES`' order.
 pub(crate) const MENU_PREFS: &[MenuPref] = &[
     entry("open", Icon::Open, &["menu.open"]),
+    entry("qxp_edit", Icon::Rename, &["qxp.menu.edit"]),
     entry("new_tab", Icon::TabOpen, &["menu.open_in_new_tab"]),
     entry("new", Icon::Plus, &["menu.new"]),
     entry(

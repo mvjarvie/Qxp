@@ -93,7 +93,7 @@ fn target(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> (usize, Option<
 }
 
 /// The pages' locale keys, in order.
-const PAGES: [&str; 11] = [
+const PAGES: [&str; 12] = [
     "settings.page_general",
     "settings.appearance",
     "settings.page_browsing",
@@ -104,6 +104,7 @@ const PAGES: [&str; 11] = [
     "settings.context_menu",
     "settings.shortcuts",
     "settings.page_integration",
+    "qxp.settings.page",
     "settings.about",
 ];
 
@@ -162,7 +163,7 @@ fn the_network_thumbnails_setting_is_found_by_nas_and_network_drive(cx: &mut Tes
     }
 }
 
-/// The categories are the eleven pages, in their order.
+/// The categories are the twelve pages, in their order.
 #[gpui::test]
 fn the_pages_are_listed_in_order(cx: &mut TestAppContext) {
     let (_ws, cx) = settings_window(cx);
@@ -325,6 +326,15 @@ fn every_page_is_searched(cx: &mut TestAppContext) {
         ),
         (
             10,
+            &[
+                "qxp.settings.open",
+                "qxp.settings.on_close",
+                "qxp.settings.text_size",
+                "qxp.settings.line_numbers",
+            ],
+        ),
+        (
+            11,
             &[
                 "settings.settings_file",
                 "whats_new.link",

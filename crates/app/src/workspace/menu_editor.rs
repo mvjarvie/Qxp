@@ -1688,7 +1688,7 @@ mod tests {
         &[
             (
                 K::File,
-                "open - extract - set_background - import_settings - pin \
+                "open qxp_edit - extract - set_background - import_settings - pin \
                  - archive move_new_folder - panes - target open_with shelf cloud \
                  copy_path relative_path reveal properties - more_options",
             ),
@@ -1707,7 +1707,7 @@ mod tests {
             ),
             (
                 K::Search,
-                "open - extract - set_background - import_settings - pin - panes \
+                "open qxp_edit - extract - set_background - import_settings - pin - panes \
                  - target open_with shelf cloud \
                  copy_path relative_path reveal properties - more_options",
             ),
@@ -1725,7 +1725,7 @@ mod tests {
         &[
             (
                 K::File,
-                "open - extract - set_background - import_settings - archive move_new_folder \
+                "open qxp_edit - extract - set_background - import_settings - archive move_new_folder \
                  - panes - target open_with shelf cloud copy_path relative_path reveal \
                  - pin properties - more_options",
             ),
@@ -1752,7 +1752,7 @@ mod tests {
             ),
             (
                 K::Search,
-                "open - extract - set_background - import_settings - panes \
+                "open qxp_edit - extract - set_background - import_settings - panes \
                  - target open_with shelf cloud copy_path relative_path reveal \
                  - pin properties - more_options",
             ),
@@ -1771,7 +1771,7 @@ mod tests {
         &[
             (
                 K::File,
-                "open - extract - set_background - import_settings - archive move_new_folder \
+                "open qxp_edit - extract - set_background - import_settings - archive move_new_folder \
                  - panes - pin - reveal target open_with shelf cloud \
                  copy_path relative_path properties more_options",
             ),
@@ -1801,7 +1801,7 @@ mod tests {
             ),
             (
                 K::Search,
-                "open - extract - set_background - import_settings - panes - pin \
+                "open qxp_edit - extract - set_background - import_settings - panes - pin \
                  - reveal target open_with shelf cloud \
                  copy_path relative_path properties more_options",
             ),

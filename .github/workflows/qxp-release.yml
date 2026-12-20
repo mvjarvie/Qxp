@@ -23,6 +23,7 @@ jobs:
         run: |
           export ARKE_VERSION="${GITHUB_REF_NAME#v}"
           cargo build --locked --release -p arke-app --bin arke
+      - uses: ./.github/actions/install-inno-setup
       - name: sign and publish
         shell: bash
         env:
@@ -32,9 +33,13 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           asset="arke-$version.exe" # the updater looks for this name
           cp target/release/arke.exe "$asset"
-          sha256sum "$asset" > "$asset.sha256"
+          # MSYS would turn the /D switches into paths
+          MSYS2_ARG_CONV_EXCL='*' "$ISCC" "/DAppVersion=$version" /DArch=x64 "/DSourceExe=..\\$asset" "/O.." 'installer\arke.iss'
           cargo install --locked rsign2
           printf '%s\n' "$KEY" > "$RUNNER_TEMP/update.key"
-          rsign sign -W -s "$RUNNER_TEMP/update.key" -t "file:$asset version:$version" -x "$asset.minisig" "$asset"
+          for f in "$asset" "arke-$version-setup.exe"; do
+            sha256sum "$f" > "$f.sha256"
+            rsign sign -W -s "$RUNNER_TEMP/update.key" -t "file:$f version:$version" -x "$f.minisig" "$f"
+          done
           rm "$RUNNER_TEMP/update.key"
-          gh release create "$GITHUB_REF_NAME" "$asset" "$asset.sha256" "$asset.minisig" --title "Qxp $version" --notes "Based on Arke ${GITHUB_REF_NAME}."
+          gh release create "$GITHUB_REF_NAME" arke-"$version"*.exe* --title "Qxp $version" --notes "Based on Arke ${GITHUB_REF_NAME}."

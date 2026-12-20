@@ -14,8 +14,8 @@ use rust_i18n::t;
 
 use super::rows::{group_with, needs};
 use super::{
-    Page, SettingsPanel, about, appearance, arrangement, context_menu, files, general, reset,
-    search, search_page, shortcuts, sorting, startup, tabs_sidebar,
+    Page, SettingsPanel, about, appearance, arrangement, context_menu, editor, files, general,
+    reset, search, search_page, shortcuts, sorting, startup, tabs_sidebar,
 };
 use crate::assets::Icon;
 use crate::settings::{HomePart, Settings};
@@ -37,6 +37,7 @@ pub(super) enum PageId {
     ContextMenu,
     Shortcuts,
     Integration,
+    Qxp,
     About,
 }
 
@@ -56,7 +57,7 @@ pub(super) struct PageDef {
 
 /// The categories, in the order the list shows them; a line goes before the last one, which is
 /// about Arke rather than a setting.
-pub(super) const PAGES: [PageDef; 11] = [
+pub(super) const PAGES: [PageDef; 12] = [
     PageDef {
         id: PageId::General,
         title: "settings.page_general",
@@ -108,6 +109,11 @@ pub(super) const PAGES: [PageDef; 11] = [
         icon: Icon::WindowStart,
     },
     PageDef {
+        id: PageId::Qxp,
+        title: "qxp.settings.page",
+        icon: Icon::Explorer,
+    },
+    PageDef {
         id: PageId::About,
         title: "settings.about",
         icon: Icon::Info,
@@ -143,6 +149,7 @@ pub(super) enum GroupId {
     IntegrationNote,
     WindowsShell,
     Programs,
+    Editor,
     AboutHead,
     AboutRows,
     AboutAdvanced,
@@ -321,6 +328,7 @@ pub(super) static GROUPS: &[GroupDef] = &[
         PageId::Integration,
         Some("settings.group_programs"),
     ),
+    GroupDef::boxed(GroupId::Editor, PageId::Qxp, Some("qxp.editor.title")),
     GroupDef::bare(GroupId::AboutHead, PageId::About),
     GroupDef::boxed(GroupId::AboutRows, PageId::About, None),
     GroupDef::boxed(
@@ -1388,6 +1396,45 @@ pub(super) static ROWS: &[Row] = &[
         files::external_copy,
     )
     .holds(plain!(external_copy, |s| command_words(&s.external_copy))),
+    // Qxp.
+    Row::new(
+        (P::Qxp, G::Editor, 10),
+        "qxp-editor-on",
+        "qxp.settings.open",
+        editor::open_documents,
+    )
+    .words(&["editor", "text"])
+    .holds(on_off!(qxp_editor)),
+    Row::new(
+        (P::Qxp, G::Editor, 20),
+        "qxp-on-close",
+        "qxp.settings.on_close",
+        editor::on_close,
+    )
+    .words(&["save", "autosave", "close"])
+    .holds(plain!(qxp_on_close, |s| label_of(
+        &editor::on_close_options(),
+        &s.qxp_on_close
+    ))),
+    Row::new(
+        (P::Qxp, G::Editor, 30),
+        "qxp-text-size",
+        "qxp.settings.text_size",
+        editor::text_size,
+    )
+    .words(&["font"])
+    .holds(plain!(qxp_text_size, |s| label_of(
+        &editor::text_size_options(),
+        &s.qxp_text_size
+    ))),
+    Row::new(
+        (P::Qxp, G::Editor, 40),
+        "qxp-line-numbers",
+        "qxp.settings.line_numbers",
+        editor::line_numbers,
+    )
+    .words(&["lines"])
+    .holds(on_off!(qxp_line_numbers)),
     // About and updates.
     Row::new(
         (P::About, G::AboutHead, 10),

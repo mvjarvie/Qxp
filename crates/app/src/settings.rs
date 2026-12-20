@@ -966,6 +966,26 @@ impl TableTime {
     }
 }
 
+/// Qxp: what closing an editor's tab does with unsaved changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum QxpOnClose {
+    #[default]
+    Ask,
+    Save,
+    Keep,
+}
+
+/// Qxp: the editor's text size.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum QxpTextSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
 /// Every setting. Written by serde, read by `settings/read.rs`, which names each one.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[expect(
@@ -1000,6 +1020,11 @@ pub(crate) struct Settings {
     pub(crate) one_tab_per_folder: bool,
     /// A double click on a tab closes it, but for a pinned one (#471).
     pub(crate) double_click_closes_tab: bool,
+    /// Qxp: documents open in Qxp's editor.
+    pub(crate) qxp_editor: bool,
+    pub(crate) qxp_on_close: QxpOnClose,
+    pub(crate) qxp_text_size: QxpTextSize,
+    pub(crate) qxp_line_numbers: bool,
     /// What Ctrl+T does (#90).
     pub(crate) new_tab: NewTabAction,
     /// What closing the last tab does (#253, #255).
@@ -1384,6 +1409,10 @@ impl Default for Settings {
             tab_strip_place: TabStripPlace::default(),
             one_tab_per_folder: true,
             double_click_closes_tab: false,
+            qxp_editor: true,
+            qxp_on_close: QxpOnClose::default(),
+            qxp_text_size: QxpTextSize::default(),
+            qxp_line_numbers: false,
             new_tab: NewTabAction::default(),
             last_tab: LastTabAction::default(),
             density: Density::default(),
