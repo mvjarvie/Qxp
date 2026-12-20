@@ -837,6 +837,8 @@ impl Viewer {
             (Tool::Crop, Some((page, at))) => Some(Drag::Crop(page, at, at)),
             (Tool::Text, Some((page, at))) => {
                 self.write_at(page, at, window, cx);
+                // Else the press goes on to focus the page, and the box gets no keys.
+                window.prevent_default();
                 None
             }
             (_, Some((page, at))) => {
@@ -1087,6 +1089,7 @@ impl Viewer {
         IconButton::new(id, icon, label.clone())
             .selected(lit)
             .into_div()
+            .debug_selector(move || id.to_owned())
             .tooltip_below(label)
             .on_click(cx.listener(move |this, _, window, cx| run(this, window, cx)))
             .into_any_element()
@@ -1212,6 +1215,7 @@ impl Viewer {
             .enumerate()
             .map(|(i, tool)| {
                 Button::new(("qxp-v-tool", i), tool.name().into_owned())
+                    .selector(format!("qxp-v-{tool:?}"))
                     .variant(if self.tool == tool {
                         ButtonVariant::Primary
                     } else {
@@ -1388,6 +1392,7 @@ impl Render for Viewer {
             .child(
                 div()
                     .id("qxp-viewer")
+                    .debug_selector(|| "qxp-viewer".to_owned())
                     .relative()
                     .flex_1()
                     .min_h_0()

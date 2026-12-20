@@ -226,3 +226,76 @@ fn markdown_lists_go_on_and_the_view_changes(cx: &mut TestAppContext) {
         "## T\n- [x] uno\n- [ ] dos"
     );
 }
+
+fn click(cx: &mut gpui::VisualTestContext, at: gpui::Point<gpui::Pixels>, count: usize) {
+    for click_count in 1..=count {
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            position: at,
+            click_count,
+            ..Default::default()
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position: at,
+            click_count,
+            ..Default::default()
+        });
+    }
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_double_click_writes_in_a_cell(cx: &mut TestAppContext) {
+    let (dir, _ws, cx) = editing(cx, "a.csv", "a,b\n1,2\n");
+    let grid = cx.debug_bounds("qxp-editor").unwrap();
+    click(
+        cx,
+        grid.origin + gpui::point(gpui::px(60.), gpui::px(40.)),
+        2,
+    );
+    cx.simulate_input("7");
+    cx.simulate_keystrokes("enter ctrl-s");
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("a.csv")).unwrap(),
+        "a,b\n7,2\n"
+    );
+}
+
+#[gpui::test]
+fn text_written_on_a_picture_is_saved_and_copied_with_it(cx: &mut TestAppContext) {
+    let (dir, ws, cx) = editing(cx, "a.txt", "");
+    let file = dir.path().join("a.png");
+    let white = image::Rgba([255; 4]);
+    image::RgbaImage::from_pixel(300, 200, white)
+        .save(&file)
+        .unwrap();
+    let path = file.clone();
+    ws.update_in(cx, |ws, window, cx| ws.edit_file(path, window, cx));
+    cx.run_until_parked();
+    for name in ["qxp-v-draw", "qxp-v-Text"] {
+        let button = cx.debug_bounds(name).expect(name);
+        click(cx, button.center(), 1);
+    }
+    let sheet = cx.debug_bounds("qxp-viewer").unwrap();
+    click(cx, sheet.center(), 1);
+    cx.simulate_input("Año");
+    cx.simulate_keystrokes("enter ctrl-c");
+    cx.run_until_parked();
+    let copied = cx.read_from_clipboard().and_then(|c| {
+        c.entries().iter().find_map(|e| match e {
+            gpui::ClipboardEntry::Image(image) => Some(image.bytes.clone()),
+            _ => None,
+        })
+    });
+    let drawn = |picture: image::RgbaImage| {
+        assert_eq!(picture.dimensions(), (300, 200));
+        picture.pixels().any(|p| *p != white)
+    };
+    let copied = image::load_from_memory(&copied.expect("a picture")).unwrap();
+    assert!(drawn(copied.into_rgba8()), "copied with the text");
+    cx.simulate_keystrokes("ctrl-s");
+    cx.run_until_parked();
+    assert!(drawn(image::open(&file).unwrap().into_rgba8()), "saved");
+}

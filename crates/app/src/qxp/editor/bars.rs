@@ -878,6 +878,7 @@ impl Render for Editor {
         });
         let text = div()
             .id("qxp-editor")
+            .debug_selector(|| "qxp-editor".to_owned())
             .relative()
             .flex_1()
             .min_w_0()

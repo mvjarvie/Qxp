@@ -824,6 +824,10 @@ impl Editor {
         if key.modifiers.alt || self.format.is_none() {
             return;
         }
+        // A cell is being written: the keys are its box's, never the text's under it.
+        if self.grid_shown() && self.grid.editing() {
+            return;
+        }
         let name = key.key.as_str();
         if self.grid_shown() && self.grid_key(name, ctrl, window, cx) {
             window.prevent_default();

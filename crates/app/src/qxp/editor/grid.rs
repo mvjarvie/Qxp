@@ -513,6 +513,8 @@ impl Editor {
         self.grid.at = (row, column);
         if event.click_count == 2 {
             self.edit_cell(None, window, cx);
+            // Else the press goes on to focus the grid, and the cell gets no keys.
+            window.prevent_default();
         } else if row == 0 {
             // First to last, last to first, as in the file.
             self.grid.sort = match self.grid.sort {
