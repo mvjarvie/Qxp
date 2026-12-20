@@ -8,6 +8,7 @@ mod family;
 mod highlight;
 mod markdown;
 mod marks;
+pub(crate) mod packed;
 mod powershell;
 pub(crate) mod viewer;
 

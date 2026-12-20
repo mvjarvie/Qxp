@@ -181,9 +181,11 @@ pub(crate) struct Editor {
     contents: bool,
     grid: grid::Grid,
     run: Option<run::Job>,
+    /// Where the file is in its archive, when what is edited is a copy of it.
+    packed_at: Option<PathBuf>,
 }
 
-fn data_dir() -> Option<PathBuf> {
+pub(super) fn data_dir() -> Option<PathBuf> {
     // Tests leave the user's files alone.
     let dir = if cfg!(test) {
         std::env::temp_dir().into_os_string()
@@ -193,7 +195,7 @@ fn data_dir() -> Option<PathBuf> {
     Some(PathBuf::from(dir).join("Qxp"))
 }
 
-fn file_key(file: &Path) -> String {
+pub(super) fn file_key(file: &Path) -> String {
     use std::hash::{DefaultHasher, Hash as _, Hasher as _};
     let mut hash = DefaultHasher::new();
     file.to_string_lossy().to_lowercase().hash(&mut hash);
@@ -323,6 +325,7 @@ impl Editor {
             contents: false,
             grid: grid::Grid::default(),
             run: None,
+            packed_at: None,
             family,
             path,
         }
@@ -501,6 +504,26 @@ impl Editor {
         self.save(cx);
         self.overwrite |= asked && self.dirty();
         !self.dirty()
+    }
+
+    /// The text is of a copy of `packed`'s file, which can only be read when that can't change.
+    pub(crate) fn keep_in(&mut self, packed: &super::packed::Packed) {
+        self.packed_at = Some(packed.place.clone());
+        if let Some(reason) = &packed.fixed
+            && self.format.is_some()
+        {
+            self.read_only = true;
+            self.dirty.set(None);
+            self.status.clone_from(reason);
+        }
+    }
+
+    /// Tells the user `said`.
+    pub(crate) fn say(&mut self, said: String, cx: &mut Context<Self>) {
+        if self.status != said {
+            self.status = said;
+            cx.notify();
+        }
     }
 
     /// "Don't save": the draft goes, so the file opens as it is on disk.
@@ -1155,6 +1178,17 @@ impl Editor {
         }
         // Another document beside this one; a note's link leaves its extension out.
         let name = url.split('#').next().unwrap_or(&url).replace("%20", " ");
+        if let Some(place) = &self.packed_at {
+            // Whether it is there shows on opening it: the archive isn't read here.
+            let mut file = place.with_file_name(&name);
+            if file.extension().is_none() {
+                file.set_extension("md");
+            }
+            if super::can_edit(&file) {
+                cx.emit(OpenFile(file));
+            }
+            return true;
+        }
         let file = self
             .path
             .parent()

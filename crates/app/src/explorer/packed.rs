@@ -33,12 +33,13 @@ impl Explorer {
                     return Err(ShellError::OpensWithArke);
                 }
                 match copies {
-                    [copy] => shell.open(copy, None),
+                    [copy] => shell.open(copy, None)?,
                     copies => {
                         let failed = shell.open_many(copies, None).into_iter().next();
-                        failed.map_or(Ok(()), |(_, error)| Err(error))
+                        failed.map_or(Ok(()), |(_, error)| Err(error))?;
                     }
                 }
+                Ok(say_once_that_copies_stay_copies())
             },
             cx,
         );
@@ -57,7 +58,8 @@ impl Explorer {
             move |shell, copies| {
                 copies
                     .iter()
-                    .try_for_each(|copy| shell.choose_app(copy, owner))
+                    .try_for_each(|copy| shell.choose_app(copy, owner))?;
+                Ok(say_once_that_copies_stay_copies())
             },
             cx,
         );
@@ -69,21 +71,39 @@ impl Explorer {
             vec![path],
             false,
             move |_, copies| match std::process::Command::new(&app).args(copies).spawn() {
-                Ok(_) => Ok(()),
+                Ok(_) => Ok(say_once_that_copies_stay_copies()),
                 Err(error) => Err(error.into()),
             },
             cx,
         );
     }
 
+    /// Unpacks `path` to edit it here; what is saved goes back into the archive. `over`: the pane
+    /// whose picture it takes the place of.
+    pub(crate) fn edit_packed(&self, path: PathBuf, over: Option<gpui::EntityId>, cx: &mut App) {
+        let fixed = self.fixed_archive(&path).map(|reason| reason.to_string());
+        let tx = self.events_tx.clone();
+        self.with_copies(
+            vec![path.clone()],
+            false,
+            move |_, copies| {
+                let copy = copies.first().ok_or(ShellError::NotInArchive)?;
+                let packed = crate::qxp::packed::Packed::prepare(&path, copy, fixed)?;
+                let _ = tx.send(AppEvent::EditPacked { packed, over });
+                Ok(None)
+            },
+            cx,
+        );
+    }
+
     /// Unpacks the files `paths`, asking for a password if it takes one, and gives their copies to
-    /// `then`, in the background. What goes wrong is told as for opening them. `enter`: archives
+    /// `then`, in the background, which may return something to say. What goes wrong is told as for opening them. `enter`: archives
     /// Arke opens as folders are gone into instead.
     fn with_copies(
         &self,
         paths: Vec<PathBuf>,
         enter: bool,
-        then: impl FnOnce(&dyn Shell, &[PathBuf]) -> Result<(), ShellError> + Send + 'static,
+        then: impl FnOnce(&dyn Shell, &[PathBuf]) -> Result<Option<String>, ShellError> + Send + 'static,
         cx: &mut App,
     ) {
         const VERB: &str = "op.extract";
@@ -127,10 +147,9 @@ impl Explorer {
             }
             let result = copies.and_then(|copies| then(&*shell, &copies));
             match result {
-                Ok(()) => {
-                    if let Some(text) = say_once_that_copies_stay_copies() {
-                        let _ = tx.send(AppEvent::Notice(Ok(text)));
-                    }
+                Ok(None) => {}
+                Ok(Some(text)) => {
+                    let _ = tx.send(AppEvent::Notice(Ok(text)));
                 }
                 Err(error) if error.is_cancelled() => {}
                 Err(error) => {

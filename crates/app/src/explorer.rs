@@ -506,6 +506,11 @@ pub(crate) enum AppEvent {
     OpenFolder(PathBuf),
     /// A document to show in Qxp's editor.
     EditFile(PathBuf),
+    /// The copy of one in an archive is there, to show in a tab, or in that of the pane `over`.
+    EditPacked {
+        packed: crate::qxp::packed::Packed,
+        over: Option<gpui::EntityId>,
+    },
     /// Archives opened in a new tab or the other pane that Arke goes into, as folders
     /// (`explorer/enter.rs`).
     EnterArchives {
@@ -722,6 +727,11 @@ pub(crate) enum ExplorerEvent {
     /// A document was opened: it goes to the editor.
     EditFile {
         path: PathBuf,
+    },
+    /// The same for one in an archive, once it is unpacked.
+    EditPacked {
+        packed: crate::qxp::packed::Packed,
+        over: Option<gpui::EntityId>,
     },
     /// Open `path` in the other side of this tab's split, splitting the tab first when it isn't.
     OpenInSplit {

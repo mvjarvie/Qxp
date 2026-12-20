@@ -19,6 +19,7 @@ use rust_i18n::t;
 
 use super::has_extension;
 use super::marks::{self, Brush, Mark, PAGE_UNITS, Shape, Spot, Step};
+use super::packed::Packed;
 use crate::assets::Icon;
 use crate::components::IconButton;
 use crate::shell::Shell;
@@ -180,7 +181,14 @@ pub(crate) struct Viewer {
     status: String,
     /// Opening this many files ago is out of date.
     turn: u64,
+    /// The file is a copy of one in an archive.
+    packed: Option<Packed>,
 }
+
+/// The picture this many places on is wanted, and this one is in an archive.
+pub(crate) struct StepPacked(pub(crate) isize);
+
+impl gpui::EventEmitter<StepPacked> for Viewer {}
 
 struct Opened {
     picture: Option<RgbaImage>,
@@ -243,6 +251,16 @@ fn open(shell: &dyn Shell, path: &Path) -> Result<Opened, String> {
     })
 }
 
+/// The picture `by` places after `path` among the files `all` of its folder.
+pub(crate) fn beside(path: &Path, mut all: Vec<PathBuf>, by: isize) -> Option<PathBuf> {
+    all.retain(|p| has_extension(p, PICTURES));
+    all.sort_by_key(|p| p.to_string_lossy().to_lowercase());
+    let here = all.iter().position(|p| *p == path)?;
+    let count = all.len();
+    let to = (here + count).checked_add_signed(by)? % count;
+    (to != here).then(|| all.swap_remove(to))
+}
+
 /// `name.png`, or `name (2).png` when there is one.
 fn free_name(dir: &Path, stem: &str) -> PathBuf {
     let first = dir.join(format!("{stem}.png"));
@@ -281,6 +299,7 @@ impl Viewer {
             writing: None,
             status: String::new(),
             turn: 0,
+            packed: None,
             path: PathBuf::new(),
         };
         this.open(path, cx);
@@ -288,7 +307,25 @@ impl Viewer {
         this
     }
 
-    fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    /// What is shown is a copy of `packed`'s file.
+    pub(crate) fn keep_in(&mut self, packed: &Packed) {
+        self.packed = Some(packed.clone());
+    }
+
+    /// It can't be saved where it is: its archive can't be changed.
+    pub(crate) fn fixed(&self) -> bool {
+        self.packed.as_ref().is_some_and(|p| p.fixed.is_some())
+    }
+
+    /// Tells the user `said`.
+    pub(crate) fn say(&mut self, said: String, cx: &mut Context<Self>) {
+        if self.status != said {
+            self.status = said;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.turn += 1;
         let turn = self.turn;
         self.path = path;
@@ -653,6 +690,10 @@ impl Viewer {
         if !self.dirty() {
             return true;
         }
+        if self.fixed() {
+            self.save_as(cx);
+            return false;
+        }
         let target = if self.is_pdf() || has_extension(&self.path, SAVED_AS_THEY_ARE) {
             self.path.clone()
         } else {
@@ -666,9 +707,12 @@ impl Viewer {
     /// Asks for a name and saves it there, going on with that file.
     fn save_as(&mut self, cx: &mut Context<Self>) {
         self.keep_writing(cx);
-        let dir = self.path.parent().unwrap_or(&self.path);
+        let dir = match &self.packed {
+            Some(packed) => packed.folder_on_disk(),
+            None => self.path.parent().unwrap_or(&self.path).to_path_buf(),
+        };
         let name = self.path.file_name().unwrap_or_default().to_string_lossy();
-        let asked = cx.prompt_for_new_path(dir, Some(&name));
+        let asked = cx.prompt_for_new_path(&dir, Some(&name));
         let turn = self.turn;
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(mut target))) = asked.await else {
@@ -683,6 +727,7 @@ impl Viewer {
                 }
                 if this.write_to(&target, cx) {
                     this.path = target;
+                    this.packed = None;
                 }
                 cx.notify();
             });
@@ -810,7 +855,10 @@ impl Viewer {
 
     fn save_page(&mut self, cx: &mut Context<Self>) {
         self.keep_writing(cx);
-        let dir = self.path.parent().map(Path::to_path_buf);
+        let dir = match &self.packed {
+            Some(packed) if packed.fixed.is_some() => Some(packed.folder_on_disk()),
+            _ => self.path.parent().map(Path::to_path_buf),
+        };
         let stem = self.path.file_stem().unwrap_or_default().to_string_lossy();
         let stem = format!("{stem} - {}", self.current() + 1);
         let Some(dir) = dir.filter(|_| self.ready()) else {
@@ -837,9 +885,13 @@ impl Viewer {
         }
         // Saved by itself when leaving it, if that is the setting.
         let saves = super::setting(cx, |s| s.qxp_on_close) == crate::settings::QxpOnClose::Save;
-        if self.dirty() && !(saves && self.save(cx)) {
+        if self.dirty() && !(saves && !self.fixed() && self.save(cx)) {
             self.status = t!("qxp.editor.unsaved").into_owned();
             cx.notify();
+            return;
+        }
+        if self.packed.is_some() {
+            cx.emit(StepPacked(by));
             return;
         }
         let (path, turn) = (self.path.clone(), self.turn);
@@ -847,17 +899,13 @@ impl Viewer {
             let next = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut all: Vec<PathBuf> = std::fs::read_dir(path.parent()?)
+                    let all = std::fs::read_dir(path.parent()?)
                         .ok()?
                         .flatten()
                         .map(|e| e.path())
                         .filter(|p| has_extension(p, PICTURES) && p.is_file())
                         .collect();
-                    all.sort_by_key(|p| p.to_string_lossy().to_lowercase());
-                    let here = all.iter().position(|p| *p == path)?;
-                    let count = all.len();
-                    let to = (here + count).checked_add_signed(by)? % count;
-                    (to != here).then(|| all.swap_remove(to))
+                    beside(&path, all, by)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {

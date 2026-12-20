@@ -60,10 +60,19 @@ pub(crate) fn drive_icon(
 /// The icon the archive opened as the folder `path` has as a file in the list (a zip's own, a
 /// 7z's...); `None` for any other folder. A look at the path's first bytes for those.
 pub(crate) fn archive_look(path: &Path) -> Option<Look> {
+    look_of_archive(path, ArchivePath::is_root)
+}
+
+/// The same for any folder in an archive (Qxp): what its tab shows.
+pub(crate) fn archive_around(path: &Path) -> Option<Look> {
+    look_of_archive(path, |_| true)
+}
+
+fn look_of_archive(path: &Path, wanted: fn(&ArchivePath) -> bool) -> Option<Look> {
     if !arke_core::archive_path::in_archive(path) {
         return None;
     }
-    let place = ArchivePath::from_path(path).filter(ArchivePath::is_root)?;
+    let place = ArchivePath::from_path(path).filter(wanted)?;
     let archive = place.archive();
     let ext = archive.extension()?.to_string_lossy().to_lowercase();
     Some(Look::of(kind_for_extension(&ext), &ext))

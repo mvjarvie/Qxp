@@ -29,7 +29,7 @@ use gpui::{
 use super::pindrop;
 use super::sidebar_keys::NavRow;
 use super::{Tab, Workspace};
-use crate::assets::{Icon, archive_look};
+use crate::assets::{Icon, archive_around};
 use crate::explorer::drop_policy::Target as DropTarget;
 use crate::explorer::{Added, DropPlace, Explorer, TakesDrops as _, kind_icon};
 use crate::redraw::Stores;
@@ -1059,7 +1059,7 @@ impl Workspace {
                 archives: tab
                     .panes
                     .iter()
-                    .map(|p| p.view.read(cx).display_path().and_then(archive_look))
+                    .map(|p| p.view.read(cx).display_path().and_then(archive_around))
                     .collect(),
                 roots: tab
                     .panes

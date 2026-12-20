@@ -849,3 +849,115 @@ fn items_move_into_a_new_folder_in_a_zip(cx: &mut TestAppContext) {
     assert_eq!(there[&format!("{folder}/note.txt")], "hello");
     assert_eq!(view.update(cx, |v, _| v.error.clone()), None);
 }
+
+/// Opens the file of `row` (`name:…`), in the archive folder shown, in Qxp's editor.
+fn edit(world: &World, ws: &Entity<Workspace>, cx: &mut VisualTestContext, row: &'static str) {
+    cx.update(|_, cx| cx.set_global(crate::qxp::OpenDocuments));
+    click_drawn(cx, row);
+    cx.simulate_keystrokes("enter");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !ws.update(cx, |ws, _| ws.editor_open()) {
+        assert!(Instant::now() < deadline, "the file doesn't open");
+        std::thread::sleep(Duration::from_millis(10));
+        cx.run_until_parked();
+    }
+    assert!(world.shell.opened.lock().is_empty(), "no program gets it");
+}
+
+/// Waits until the file `name` of the zip has the text `body`.
+fn wait_held(world: &World, cx: &mut VisualTestContext, name: &str, body: &str) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        cx.run_until_parked();
+        // Past the pause after a slow save.
+        cx.executor().advance_clock(Duration::from_secs(1));
+        let now = held(world, ZIP);
+        if now.get(name).is_some_and(|now| now == body) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{now:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Qxp: a text in a zip is edited like any other, each save lands in the zip, and the rest of the
+/// zip stays as it was.
+#[cfg(windows)]
+#[gpui::test]
+fn a_file_in_a_zip_is_edited_and_saved_into_it(cx: &mut TestAppContext) {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let world = World::new();
+    let (ws, _view, cx) = world.window(cx, &world.root(ZIP).join("docs"));
+    edit(&world, &ws, cx, "name:a.txt");
+    cx.simulate_input("uno ");
+    cx.simulate_keystrokes("ctrl-s");
+    wait_held(&world, cx, "docs/a.txt", "uno first");
+    // Again, over what the first save left there.
+    cx.simulate_input("dos ");
+    cx.simulate_keystrokes("ctrl-s");
+    wait_held(&world, cx, "docs/a.txt", "uno dos first");
+    let all = expected(|held| add(held, &[("docs/a.txt", "uno dos first")]));
+    assert_eq!(held(&world, ZIP), all);
+
+    // While another program has the zip it waits, also once its tab is closed.
+    let used = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(world.path(ZIP))
+        .unwrap();
+    cx.simulate_input("tres ");
+    cx.simulate_keystrokes("ctrl-s ctrl-w");
+    std::thread::sleep(Duration::from_millis(300));
+    cx.run_until_parked();
+    assert!(!ws.update(cx, |ws, _| ws.editor_open()));
+    drop(used);
+    wait_held(&world, cx, "docs/a.txt", "uno dos tres first");
+}
+
+/// A file that changed in the zip meanwhile isn't replaced until the user saves once more.
+#[gpui::test]
+fn a_file_changed_in_the_zip_meanwhile_is_not_replaced_unasked(cx: &mut TestAppContext) {
+    let world = World::new();
+    let (ws, _view, cx) = world.window(cx, &world.root(ZIP));
+    edit(&world, &ws, cx, "name:note.txt");
+    let other = world.folder("other").join("note.txt");
+    std::fs::write(&other, "someone else's").unwrap();
+    let system = world.system();
+    let (root, gone) = (world.root(ZIP), world.root(ZIP).join("note.txt"));
+    std::thread::spawn(move || {
+        let paths = vec![gone];
+        run(
+            &system,
+            &FileOp::Delete {
+                paths,
+                recycle: false,
+            },
+        );
+        run(&system, &copied(&[other], &root));
+    })
+    .join()
+    .unwrap();
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("ctrl-s");
+    std::thread::sleep(Duration::from_millis(300));
+    cx.run_until_parked();
+    assert_eq!(held(&world, ZIP)["note.txt"], "someone else's");
+    cx.simulate_input("y");
+    cx.simulate_keystrokes("ctrl-s");
+    wait_held(&world, cx, "note.txt", "xyhello");
+}
+
+/// An archive that can't be changed shows its files, and nothing is typed into them.
+#[gpui::test]
+fn a_file_in_another_archive_is_only_read(cx: &mut TestAppContext) {
+    let world = World::new();
+    let name = PLAIN[1];
+    let before = std::fs::read(world.path(name)).unwrap();
+    let (ws, _view, cx) = world.window(cx, &world.root(name));
+    edit(&world, &ws, cx, "name:note.txt");
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("ctrl-s ctrl-w");
+    cx.run_until_parked();
+    assert!(!ws.update(cx, |ws, _| ws.editor_open()), "nothing to ask");
+    assert_eq!(std::fs::read(world.path(name)).unwrap(), before);
+}

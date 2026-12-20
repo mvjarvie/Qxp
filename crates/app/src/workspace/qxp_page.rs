@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use arke_core::archive_path::{ArchivePath, in_archive};
 use gpui::prelude::*;
 use gpui::{AnyElement, App, ClickEvent, Context, EntityId, Focusable as _, Window, div};
 use rust_i18n::t;
@@ -11,7 +12,8 @@ use super::pages::Owner;
 use crate::components::{Button, Dialog, DialogButtons, IconButton, IconButtonSize};
 use crate::qxp::EditFile;
 use crate::qxp::editor::{Editor, Find, OpenFile};
-use crate::qxp::viewer::{self, Viewer};
+use crate::qxp::packed::{Keeper, Packed};
+use crate::qxp::viewer::{self, StepPacked, Viewer};
 use crate::settings::QxpOnClose;
 use crate::theme;
 use crate::workspace::TooltipBelowExt as _;
@@ -40,6 +42,13 @@ impl DocView {
         }
     }
 
+    fn id(&self) -> EntityId {
+        match self {
+            Self::Text(e) => e.entity_id(),
+            Self::Sheet(v) => v.entity_id(),
+        }
+    }
+
     fn dirty(&self, cx: &App) -> bool {
         match self {
             Self::Text(e) => e.read(cx).dirty(),
@@ -58,7 +67,30 @@ impl DocView {
     fn save_unasked(&self, cx: &mut App) -> bool {
         match self {
             Self::Text(e) => e.update(cx, Editor::save_unasked),
+            // It would ask for another place.
+            Self::Sheet(v) if v.read(cx).fixed() => !v.read(cx).dirty(),
             Self::Sheet(v) => v.update(cx, Viewer::save),
+        }
+    }
+
+    fn keep_in(&self, packed: &Packed, cx: &mut App) {
+        match self {
+            Self::Text(e) => e.update(cx, |e, _| e.keep_in(packed)),
+            Self::Sheet(v) => v.update(cx, |v, _| v.keep_in(packed)),
+        }
+    }
+
+    /// Tells something in the document. False: it is closed.
+    fn teller(&self) -> Teller {
+        match self {
+            Self::Text(e) => {
+                let e = e.downgrade();
+                Box::new(move |said, cx| e.update(cx, |e, cx| e.say(said, cx)).is_ok())
+            }
+            Self::Sheet(v) => {
+                let v = v.downgrade();
+                Box::new(move |said, cx| v.update(cx, |v, cx| v.say(said, cx)).is_ok())
+            }
         }
     }
 
@@ -85,16 +117,31 @@ impl DocView {
     }
 }
 
+/// Says something in a document; false once that is closed.
+type Teller = Box<dyn Fn(String, &mut App) -> bool>;
+
 pub(crate) struct EditorPage {
     pub(crate) view: DocView,
     pub(crate) owner: Owner,
     /// The file's name, for the tab: another picture of the folder may take the first's place.
     name: std::rc::Rc<std::cell::RefCell<String>>,
+    /// What puts it back in its archive, for a file of one.
+    keeper: Option<gpui::Entity<Keeper>>,
 }
 
 impl EditorPage {
     pub(crate) fn name(&self) -> String {
         self.name.borrow().clone()
+    }
+
+    /// Where the file is: in its archive, for the copy of one.
+    fn place(&self, cx: &App) -> PathBuf {
+        let path = self.view.path(cx);
+        let packed = self.keeper.as_ref().map(|k| &k.read(cx).packed);
+        match packed.filter(|packed| packed.file == path) {
+            Some(packed) => packed.place.clone(),
+            None => path,
+        }
     }
 }
 
@@ -110,32 +157,143 @@ impl Workspace {
             return;
         };
         let path = path.clone();
-        if path.is_file() {
+        if in_archive(&path) || path.is_file() {
             self.edit_file(path, window, cx);
         }
     }
 
     pub(crate) fn edit_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let open = self.pages.editors.iter().find(|p| p.view.path(cx) == path);
+        // One spelling for a place in an archive.
+        let path = arke_core::site::canonical(path);
+        let open = self.pages.editors.iter().find(|p| p.place(cx) == path);
         let existing = open.map(|p| p.owner.clone());
         if self.go_to_page(existing.as_ref(), window, cx) {
             self.focus_editor(window, cx);
             return;
         }
+        if in_archive(&path) {
+            // It comes back to `edit_packed` once it is unpacked.
+            let pane = self.active_view().clone();
+            pane.update(cx, |pane, cx| pane.edit_packed(path, None, cx));
+            return;
+        }
+        self.show_file(path, None, window, cx);
+    }
+
+    /// The copy of a file in an archive is there: in a tab, or in the place of the picture that
+    /// the pane `over` shows.
+    pub(super) fn edit_packed(
+        &mut self,
+        packed: Packed,
+        over: Option<EntityId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let file = packed.file.clone();
+        if over.is_none() {
+            self.show_file(file, Some(packed), window, cx);
+            return;
+        }
+        let page = self
+            .pages
+            .editors
+            .iter()
+            .position(|p| Some(p.owner.view) == over);
+        let Some(page) = page else { return };
+        let view = self.pages.editors[page].view.clone();
+        let keeper = self.keeper(packed, &view, cx);
+        self.pages.editors[page].keeper = Some(keeper);
+        if let DocView::Sheet(sheet) = view {
+            sheet.update(cx, |v, cx| v.open(file, cx));
+        }
+    }
+
+    fn keeper(
+        &self,
+        packed: Packed,
+        view: &DocView,
+        cx: &mut Context<Self>,
+    ) -> gpui::Entity<Keeper> {
+        view.keep_in(&packed, cx);
+        let pane = self.active_view().downgrade();
+        let services = &self.active_view().read(cx).services;
+        let fs = std::sync::Arc::clone(&services.fs);
+        let shell = std::sync::Arc::clone(&services.shell);
+        let teller = view.teller();
+        let tell = Box::new(move |said: String, failed: bool, cx: &mut App| {
+            if !teller(said.clone(), cx) && failed {
+                let _ = pane.update(cx, |pane, _| pane.ask_shell("qxp-unsaved", |_| Err(said)));
+            }
+        });
+        cx.new(|cx| Keeper::new(packed, fs, shell, tell, cx))
+    }
+
+    /// The picture `view` shows is in an archive: the one `by` places on takes its place.
+    fn step_packed(&self, view: EntityId, by: isize, cx: &Context<Self>) {
+        let Some(page) = self.pages.editors.iter().find(|p| p.view.id() == view) else {
+            return;
+        };
+        let (place, over) = (page.place(cx), page.owner.view);
+        let under = self.active_view().clone();
+        let fs = std::sync::Arc::clone(&under.read(cx).services.fs);
+        cx.spawn(async move |_, cx| {
+            let next = cx
+                .background_executor()
+                .spawn(async move {
+                    let folder = ArchivePath::from_path(&place)?.parent_inside()?;
+                    let files = fs.read_dir(&folder.to_path()).ok()?.flatten();
+                    let files = files
+                        .filter(|e| !e.is_dir_like())
+                        .map(|e| folder.join(&e.name).to_path())
+                        .collect();
+                    viewer::beside(&place, files, by)
+                })
+                .await;
+            if let Some(next) = next {
+                under.update(cx, |pane, cx| pane.edit_packed(next, Some(over), cx));
+            }
+        })
+        .detach();
+    }
+
+    /// `view` may have been saved: its archive gets it.
+    fn keep_packed(&self, view: EntityId, cx: &mut Context<Self>) {
+        let page = self.pages.editors.iter().find(|p| p.view.id() == view);
+        if let Some(keeper) = page.and_then(|p| p.keeper.clone()) {
+            keeper.update(cx, Keeper::send);
+        }
+    }
+
+    fn show_file(
+        &mut self,
+        path: PathBuf,
+        packed: Option<Packed>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let name = std::rc::Rc::new(std::cell::RefCell::new(name_of(&path)));
         let view = if viewer::shows(&path) {
             let shell = std::sync::Arc::clone(&self.active_view().read(cx).services.shell);
             let view = cx.new(|cx| Viewer::new(path, shell, cx));
             let shown = std::rc::Rc::clone(&name);
-            cx.observe(&view, move |_, view, cx| {
+            cx.observe(&view, move |this, view, cx| {
                 *shown.borrow_mut() = name_of(&view.read(cx).path);
+                this.keep_packed(view.entity_id(), cx);
                 cx.notify();
+            })
+            .detach();
+            cx.subscribe(&view, |this, view, step: &StepPacked, cx| {
+                this.step_packed(view.entity_id(), step.0, cx);
             })
             .detach();
             DocView::Sheet(view)
         } else {
             let view = cx.new(|cx| Editor::new(path, cx));
-            cx.observe(&view, |_, _, cx| cx.notify()).detach();
+            cx.observe(&view, |this, view, cx| {
+                this.keep_packed(view.entity_id(), cx);
+                cx.notify();
+            })
+            .detach();
             // A link to another document was followed.
             cx.subscribe_in(&view, window, |this, _, open: &OpenFile, window, cx| {
                 this.edit_file(open.0.clone(), window, cx);
@@ -143,9 +301,18 @@ impl Workspace {
             .detach();
             DocView::Text(view)
         };
+        let keeper = packed.map(|packed| self.keeper(packed, &view, cx));
         self.open_page_tab(window, cx);
         let owner = self.owner_here(true, cx);
-        self.pages.editors.push(EditorPage { view, owner, name });
+        let id = view.id();
+        self.pages.editors.push(EditorPage {
+            view,
+            owner,
+            name,
+            keeper,
+        });
+        // What an earlier run couldn't put in the archive.
+        self.keep_packed(id, cx);
         self.focus_editor(window, cx);
         cx.notify();
     }
@@ -195,11 +362,16 @@ impl Workspace {
         let autosave = Self::on_close(cx) == QxpOnClose::Save;
         editors.retain(|p| {
             let alive = self.owner_alive(&p.owner, cx);
-            if !alive && autosave {
+            if !alive && (autosave || p.keeper.is_some()) {
                 // Navigated away: deferred, as nothing may be updated while painting.
-                let view = p.view.clone();
+                let (view, keeper) = (p.view.clone(), p.keeper.clone());
                 cx.defer(move |cx| {
-                    view.save_unasked(cx);
+                    if autosave {
+                        view.save_unasked(cx);
+                    }
+                    if let Some(keeper) = keeper {
+                        keeper.update(cx, Keeper::send);
+                    }
                 });
             }
             alive
@@ -407,7 +579,7 @@ impl Workspace {
                 }))
                 .into_any_element()
         });
-        let file = page.view.path(cx);
+        let file = page.place(cx);
         let row = under.update(cx, |e, cx| {
             e.set_file_finder(finder);
             e.render_editor_path_row(file, back, search, tools, trailing, window, cx)

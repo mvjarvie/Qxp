@@ -810,7 +810,11 @@ impl Explorer {
 
     fn open_file_sorted(&self, path: PathBuf, sort: Option<arke_core::SortSpec>, cx: &mut App) {
         if arke_core::archive_path::in_archive(&path) {
-            self.open_packed(vec![path], cx);
+            if crate::qxp::opens_in_editor(&path, cx) {
+                let _ = self.events_tx.send(AppEvent::EditFile(path));
+            } else {
+                self.open_packed(vec![path], cx);
+            }
             return;
         }
         // Opened files rank first among same-name results in "This PC" search.

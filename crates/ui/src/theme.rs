@@ -2148,6 +2148,19 @@ pub fn kind_color(kind: FileKind) -> Rgba {
     }
 }
 
+/// The path box while an archive is open as a folder (Qxp): the wash and the line of its kind's
+/// color, so it doesn't read as a folder on the disk.
+pub fn archive_wash() -> Rgba {
+    alpha(
+        kind_color(FileKind::Archive),
+        if is_dark() { 0.16 } else { 0.14 },
+    )
+}
+/// See [`archive_wash`].
+pub fn archive_line() -> Rgba {
+    alpha(kind_color(FileKind::Archive), 0.6)
+}
+
 /// Code colors in the preview: same lightness and chroma as file types, different hues; comments use subtle text.
 pub fn code_color(token: arke_core::highlight::Token) -> Rgba {
     use arke_core::highlight::Token;

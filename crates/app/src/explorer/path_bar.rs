@@ -29,7 +29,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use arke_core::NavKind;
-use arke_core::archive_path::ArchivePath;
+use arke_core::archive_path::{ArchivePath, in_archive, is_archive_root};
 use arke_core::entry::Entry;
 use arke_core::filetype::FileKind;
 use arke_core::path::{folder_of, shown_name, shown_text};
@@ -1033,7 +1033,7 @@ impl Explorer {
         let widths = crumbs
             .iter()
             .enumerate()
-            .map(|(i, (label, _))| {
+            .map(|(i, (label, path))| {
                 // Same sizes as `crumb_piece`: the current folder is larger and semibold.
                 let (size, weight) = if i == last {
                     (theme::fs_15(), theme::FW_STRONG)
@@ -1041,7 +1041,13 @@ impl Explorer {
                     (theme::fs_14(), gpui::FontWeight::NORMAL)
                 };
                 let chevron = if i > 0 { theme::s_20() } else { px(0.) };
-                chevron + text_w(label, size, weight) + pad
+                // An archive's has its icon, and a lock when it can't be changed.
+                let icons = if is_archive_root(path) {
+                    (theme::icon_sm() + theme::s_4()) * 2.
+                } else {
+                    px(0.)
+                };
+                chevron + text_w(label, size, weight) + pad + icons
             })
             .collect();
         let more = theme::s_20() + text_w("…", theme::fs_14(), gpui::FontWeight::NORMAL) + pad;
@@ -1295,7 +1301,18 @@ impl Explorer {
         // Always a field, as the search box is (#646): one box with the same fill, set apart from
         // the buttons around it. Its line is there in every state, clear at rest, so nothing
         // moves when it shows.
-        let (fill, line) = path_field(self.path_bar.editing);
+        // In an archive it has that kind's color.
+        let shown = self
+            .path_bar
+            .file
+            .as_deref()
+            .or_else(|| self.display_path());
+        let packed = !self.path_bar.on_home() && shown.is_some_and(in_archive);
+        let (fill, line) = if packed && !self.path_bar.editing {
+            (theme::archive_wash(), theme::archive_line())
+        } else {
+            path_field(self.path_bar.editing)
+        };
         let bar = div()
             .id("path-bar")
             .debug_selector(|| "path-bar".to_owned())
@@ -1372,7 +1389,9 @@ impl Explorer {
         // The bar fills its slot. Pointed at, its hairline shows, as a text box's at rest; the
         // crumbs light up inside it.
         bar.cursor_text()
-            .hover(|s| s.border_color(theme::line()))
+            .when(!packed, |bar| {
+                bar.hover(|s| s.border_color(theme::line()))
+            })
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.start_edit_path(window, cx);
             }))
@@ -1516,7 +1535,10 @@ impl Explorer {
                 let piece = match crumb {
                     // Collapsed levels: list them for direct jumps.
                     None => more_piece(i, hidden.clone(), cx),
-                    Some((label, target)) => crumb_piece(i, label, target, is_last, cx),
+                    Some((label, target)) => {
+                        let fixed = self.fixed_archive(&target).map(|why| why.to_string());
+                        crumb_piece(i, label, target, is_last, fixed, cx)
+                    }
                 };
                 div()
                     .debug_selector(move || format!("crumb-{i}"))
@@ -1954,8 +1976,10 @@ fn crumb_piece(
     label: String,
     target: PathBuf,
     is_last: bool,
+    fixed: Option<String>,
     cx: &mut Context<Explorer>,
 ) -> AnyElement {
+    let archive = is_archive_root(&target);
     // Takes drops into its folder, and a drag resting on it opens it (all but the last, which is
     // open), as the drop policy says.
     let place = DropPlace::folder(
@@ -1985,7 +2009,30 @@ fn crumb_piece(
         .when(!is_last, |d| d.text_color(theme::text_muted()))
         .hover(|s| s.bg(theme::wash_strong()).text_color(theme::text()))
         .drop_target(place)
-        .child(label)
+        // The archive itself stands out from the folders around and in it.
+        .when(archive, |d| {
+            let icon = |icon: Icon| {
+                svg()
+                    .path(icon.path())
+                    .size(theme::icon_sm())
+                    .flex_none()
+                    .text_color(theme::kind_color(arke_core::filetype::FileKind::Archive))
+            };
+            d.flex()
+                .items_center()
+                .gap(theme::s_4())
+                .bg(theme::archive_wash())
+                .text_color(theme::text())
+                .child(icon(Icon::Zip))
+                .child(div().min_w_0().truncate().child(label.clone()))
+                .when_some(fixed, |d, why| {
+                    d.child(icon(Icon::Lock)).tooltip(move |_, cx| {
+                        let why = why.clone();
+                        cx.new(|_| crate::workspace::Tooltip(why.into())).into()
+                    })
+                })
+        })
+        .when(!archive, |d| d.child(label))
         .children(spring_bar)
         // The folder's own menu, not the bar's (copy address, edit, ...) (#257).
         .on_mouse_down(

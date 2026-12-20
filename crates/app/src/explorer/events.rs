@@ -123,6 +123,9 @@ impl Explorer {
             }
             AppEvent::OpenFolder(path) => self.navigate(path, NavKind::New, cx),
             AppEvent::EditFile(path) => cx.emit(ExplorerEvent::EditFile { path }),
+            AppEvent::EditPacked { packed, over } => {
+                cx.emit(ExplorerEvent::EditPacked { packed, over });
+            }
             AppEvent::EnterArchives { folders, how } => Self::enter_archives(folders, how, cx),
             AppEvent::ArchiveFacts {
                 dir,
