@@ -217,7 +217,36 @@ fn write_image(item: &Image) -> Result<()> {
             set_clipboard_bytes(&png_bytes, *CLIPBOARD_PNG_FORMAT)?;
         }
     }
+    // Qxp: and the bitmap every Windows program takes; many don't know PNG here.
+    if item.format != ImageFormat::Svg
+        && let Some(dib) = convert_to_dib(item.bytes(), item.format)
+    {
+        set_clipboard_bytes(&dib, CF_DIB.0 as u32)?;
+    }
     Ok(())
+}
+
+/// A BMP without its file header, see-through parts over white.
+fn convert_to_dib(bytes: &[u8], format: ImageFormat) -> Option<Vec<u8>> {
+    const FILE_HEADER: usize = 14;
+    let format = gpui_to_image_format(format)?;
+    let mut image = image::load_from_memory_with_format(bytes, format)
+        .map_err(|e| log::warn!("Failed to decode image for the bitmap: {e}"))
+        .ok()?
+        .into_rgba8();
+    for pixel in image.pixels_mut() {
+        let alpha = u32::from(pixel.0[3]);
+        for c in &mut pixel.0[..3] {
+            *c = ((u32::from(*c) * alpha + 255 * (255 - alpha)) / 255) as u8;
+        }
+    }
+    let mut bmp = Vec::new();
+    image::DynamicImage::ImageRgba8(image)
+        .into_rgb8()
+        .write_to(&mut std::io::Cursor::new(&mut bmp), image::ImageFormat::Bmp)
+        .map_err(|e| log::warn!("Failed to encode the bitmap: {e}"))
+        .ok()?;
+    Some(bmp.split_off(FILE_HEADER))
 }
 
 fn convert_to_png(bytes: &[u8], format: ImageFormat) -> Option<Vec<u8>> {
