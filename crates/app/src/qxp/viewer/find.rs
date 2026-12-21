@@ -100,6 +100,17 @@ impl Viewer {
         cx.notify();
     }
 
+    /// Qxp: the PDF was found by a search of its contents. Its search opens with that text; the
+    /// first page with it is shown once the text is read.
+    pub(crate) fn find_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_find(&Find, window, cx);
+        if let Some(find) = &self.find {
+            find.input
+                .update(cx, |input, cx| input.set_text(text.to_owned(), cx));
+        }
+        self.look(cx);
+    }
+
     pub(super) fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.find = None;
         window.focus(&self.focus, cx);

@@ -30,3 +30,4 @@ Fork de [Arke](https://github.com/Koimsurai/Arke) (AGPL-3.0, © Koimsurai), modi
 - [ ] Funciones de qlk (visor), reescritas en GPUI.
 - [ ] Abrir con Qxp desde fuera: asociar .txt/.md/.zip en Windows.
 - [ ] Probar una actualización automática de una release a la siguiente.
+- [ ] Comparar dos archivos (idea): "Comparar con…" entre dos archivos abiertos (pestañas o panel dividido) o elegidos en la carpeta: lado a lado, líneas cambiadas en color y desplazamiento sincronizado. Casos: un config y su copia, dos versiones de un documento, el archivo de dentro de un zip frente al de fuera. En imágenes, deslizador antes/después.

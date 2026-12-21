@@ -331,6 +331,20 @@ impl Workspace {
         self.shown_editor().map(|p| p.view.focus_handle(cx))
     }
 
+    /// Opens the search of the file shown with `text` looked for already, from the top.
+    pub(super) fn find_text_in_file(
+        &self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.shown_editor().map(|p| &p.view) {
+            Some(DocView::Text(e)) => e.update(cx, |e, cx| e.find_text(text, window, cx)),
+            Some(DocView::Sheet(v)) => v.update(cx, |v, cx| v.find_text(text, window, cx)),
+            None => {}
+        }
+    }
+
     /// Opens the search of the file shown, in its path box. False: there is no file.
     pub(super) fn find_in_file(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(page) = self.shown_editor() else {

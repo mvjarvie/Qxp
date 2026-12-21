@@ -117,6 +117,8 @@ enum Menu {
     Roots,
     /// The button at the bar's end: the locations visited or typed lately, newest first.
     Recent,
+    /// Qxp: the files with unsaved text.
+    Drafts,
 }
 
 /// What a menu row opens.
@@ -159,6 +161,21 @@ fn columns(text: &str) -> usize {
     text.chars()
         .map(|c| if u32::from(c) >= 0x2E80 { 2 } else { 1 })
         .sum()
+}
+
+/// Qxp: `row` with `below` (a file's folder) small under its name.
+fn below_line(row: gpui::Stateful<gpui::Div>, below: String) -> gpui::Stateful<gpui::Div> {
+    row.h(theme::scaled_px(46.)).pb(theme::s_16()).child(
+        div()
+            .absolute()
+            .left(theme::s_32() + theme::s_12())
+            .right(theme::s_8())
+            .bottom(theme::s_4())
+            .truncate()
+            .text_size(theme::fs_12())
+            .text_color(theme::text_muted())
+            .child(below),
+    )
 }
 
 /// `text`, a path, with its middle left out when it is longer than `max` columns: the drive (or
@@ -216,6 +233,8 @@ struct PopupItem {
     detail: Option<String>,
     /// Starts a group: a line above it.
     group: bool,
+    /// Qxp: small, under the name (a file's folder).
+    below: Option<String>,
 }
 
 impl PopupItem {
@@ -227,6 +246,7 @@ impl PopupItem {
             icon: None,
             detail: None,
             group: false,
+            below: None,
         }
     }
 
@@ -641,6 +661,7 @@ impl Explorer {
                 icon: Some(Icon::KfHome),
                 detail: None,
                 group: false,
+                below: None,
             });
         }
         if let Some(docs) = self
@@ -790,7 +811,10 @@ impl Explorer {
         match target {
             Some(Go::Folder(target)) => self.open_from_path_bar(target, cx),
             Some(Go::Home) => cx.emit(super::ExplorerEvent::OpenHome),
-            Some(Go::Edit(file)) => cx.emit(super::ExplorerEvent::EditFile { path: file }),
+            Some(Go::Edit(file)) => cx.emit(super::ExplorerEvent::EditFile {
+                path: file,
+                find: None,
+            }),
             Some(Go::ClearHistory) => {
                 // The same history "Clear history" in the bar's right-click menu forgets.
                 crate::settings::SettingsStore::global(cx)
@@ -831,22 +855,6 @@ impl Explorer {
                 }
             })
             .collect();
-        // Qxp: the files with unsaved text come first, to be reviewed.
-        let drafts: Vec<PopupItem> = crate::qxp::drafts::list(cx)
-            .into_iter()
-            .map(|path| PopupItem {
-                name: path.to_string_lossy().into_owned(),
-                short: path.file_name().map(|n| n.to_string_lossy().into_owned()),
-                icon: Some(Icon::Rename),
-                detail: Some(t!("qxp.drafts.unsaved").into_owned()),
-                group: false,
-                go: Go::Edit(path),
-            })
-            .collect();
-        if let Some(first) = items.first_mut() {
-            first.group = !drafts.is_empty();
-        }
-        items.splice(0..0, drafts);
         if !items.is_empty() {
             items.push(PopupItem {
                 name: t!("menu.clear_history").into_owned(),
@@ -855,9 +863,34 @@ impl Explorer {
                 icon: Some(Icon::Trash),
                 detail: None,
                 group: true,
+                below: None,
             });
         }
         self.open_path_popup(Some(items), None, Menu::Recent, at, keys, window, cx);
+    }
+
+    /// Qxp: the files with unsaved text, by name, their folder under it; one opens in the editor
+    /// with its draft.
+    fn show_drafts(&mut self, at: Pixels, keys: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_suggestions();
+        let items = crate::qxp::drafts::list(cx)
+            .into_iter()
+            .map(|path| {
+                let folder = path.parent().map_or_default(shown_text);
+                PopupItem {
+                    name: path
+                        .file_name()
+                        .map_or_default(|n| n.to_string_lossy().into_owned()),
+                    short: None,
+                    icon: Some(Icon::Rename),
+                    detail: None,
+                    group: false,
+                    below: Some(elide_path(&folder, RECENT_COLUMNS).unwrap_or(folder)),
+                    go: Go::Edit(path),
+                }
+            })
+            .collect();
+        self.open_path_popup(Some(items), None, Menu::Drafts, at, keys, window, cx);
     }
 
     /// Alt+Down or F4 in the path box: the recent locations, under the bar's end.
@@ -1449,7 +1482,7 @@ impl Explorer {
                         cx.new(|_| crate::workspace::Tooltip(tip.into())).into()
                     }),
             )
-            .children(Self::drafts_button(cx))
+            .children(self.drafts_button(cx))
             .when(!compact, |bar| {
                 bar.child(Self::recent_button(open_menu == Some(Menu::Recent), cx))
             })
@@ -1457,11 +1490,11 @@ impl Explorer {
             .into_any_element()
     }
 
-    /// Qxp: while files have unsaved text, a pencil (how many in its tip), which lists them first among
-    /// the recent locations.
-    fn drafts_button(cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Qxp: while files have unsaved text, a pencil (how many in its tip) that lists them. Not
+    /// over a file, where it would seem to be about that one.
+    fn drafts_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let count = crate::qxp::drafts::list(cx).len();
-        (count > 0).then(|| {
+        (count > 0 && self.path_bar.file.is_none()).then(|| {
             let tip = t!("qxp.drafts.tip", count = count).into_owned();
             crate::components::IconButton::new("path-drafts", Icon::Rename, tip.clone())
                 .size(crate::components::IconButtonSize::Small)
@@ -1472,7 +1505,10 @@ impl Explorer {
                 .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
                     // Not a click on the bar, which would start editing the path.
                     cx.stop_propagation();
-                    this.show_recent(e.position().x, e.is_keyboard(), window, cx);
+                    if this.reopens_dismissed(Menu::Drafts, None, e) {
+                        return;
+                    }
+                    this.show_drafts(e.position().x, e.is_keyboard(), window, cx);
                 }))
                 .into_any_element()
         })
@@ -1625,7 +1661,7 @@ impl Explorer {
         let popup = self.path_bar.popup.as_mut()?;
         let control = crate::popup::rect_to_screen(window, popup.control);
         // The recent locations hang from the bar's end: their right edge lines up with the button.
-        let align_right = popup.menu == Menu::Recent;
+        let align_right = matches!(popup.menu, Menu::Recent | Menu::Drafts);
         popup.popup.ensure(
             || crate::popup::Anchor::Below {
                 control,
@@ -1773,6 +1809,8 @@ impl Explorer {
                         .when(item.short.is_some(), |row| {
                             row.tooltip(crate::workspace::tooltip(item.name.clone()))
                         })
+                        // Two lines: the name, its folder small under it.
+                        .when_some(item.below.clone(), below_line)
                         .into_any_element();
                     line.into_iter().chain([row])
                 })),
@@ -1786,11 +1824,12 @@ impl Explorer {
                 .into_any_element(),
         };
         // The drives and the recent locations list wider names than a folder's.
-        let wide = matches!(popup.menu, Menu::Roots | Menu::Recent);
+        let wide = matches!(popup.menu, Menu::Roots | Menu::Recent | Menu::Drafts);
         let panel = menu_panel("path-popup")
             .aria_label(match popup.menu {
                 Menu::Roots => t!("a11y.roots"),
                 Menu::Recent => t!("path.history"),
+                Menu::Drafts => t!("qxp.drafts.unsaved"),
                 Menu::Levels | Menu::Tail => t!("a11y.subfolders"),
             })
             .w(if wide { roots_popup_w() } else { popup_w() })

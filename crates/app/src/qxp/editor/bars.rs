@@ -221,7 +221,8 @@ impl Editor {
     pub(crate) fn render_tools(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let can = self.editable();
         // Saved by itself: no button for it.
-        let saves = can && setting(cx, |s| s.qxp_on_close) != QxpOnClose::Save;
+        // Only while there is something to save: its going away says it was saved.
+        let saves = can && setting(cx, |s| s.qxp_on_close) != QxpOnClose::Save && self.dirty();
         // A narrow window keeps the path and the tools.
         let roomy = window.viewport_size().width > theme::scaled_px(900.);
         let note = div()
@@ -317,6 +318,24 @@ impl Editor {
         if self.searchable() {
             self.open_search(false, window, cx);
         }
+    }
+
+    /// Qxp: the file was found by a search of its contents. Its search opens with that text, at
+    /// the first place it is, from the top.
+    pub(crate) fn find_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.searchable() {
+            return;
+        }
+        self.open_search(false, window, cx);
+        if let Some(Strip::Find { find, .. }) = &self.strip {
+            find.update(cx, |input, cx| {
+                input.set_text(text.to_owned(), cx);
+                input.select_all_text(cx);
+            });
+        }
+        self.needle = Some(text.to_owned());
+        self.buffer.select(0..0);
+        self.search(Seek::Here, cx);
     }
 
     fn open_replace(&mut self, _: &Replace, window: &mut Window, cx: &mut Context<Self>) {

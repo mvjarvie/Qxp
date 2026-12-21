@@ -808,10 +808,19 @@ impl Explorer {
         self.open_file_sorted(path, None, cx);
     }
 
+    /// Qxp: the text a search of contents looks for, to be looked for in the file opened.
+    fn content_needle(&self) -> Option<String> {
+        arke_core::index_query::Query::parse(&self.query, arke_core::index_query::Clock::default())
+            .content_needle()
+            .map(str::to_owned)
+    }
+
     fn open_file_sorted(&self, path: PathBuf, sort: Option<arke_core::SortSpec>, cx: &mut App) {
         if arke_core::archive_path::in_archive(&path) {
             if crate::qxp::opens_in_editor(&path, cx) {
-                let _ = self.events_tx.send(AppEvent::EditFile(path));
+                let _ = self
+                    .events_tx
+                    .send(AppEvent::EditFile(path, self.content_needle()));
             } else {
                 self.open_packed(vec![path], cx);
             }
@@ -820,7 +829,9 @@ impl Explorer {
         // Opened files rank first among same-name results in "This PC" search.
         crate::search_history::SearchHistory::record(&path, false, cx);
         if crate::qxp::opens_in_editor(&path, cx) {
-            let _ = self.events_tx.send(AppEvent::EditFile(path));
+            let _ = self
+                .events_tx
+                .send(AppEvent::EditFile(path, self.content_needle()));
             return;
         }
         let shell = Arc::clone(&self.services.shell);

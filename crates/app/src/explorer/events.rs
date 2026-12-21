@@ -122,7 +122,7 @@ impl Explorer {
                 cx.notify();
             }
             AppEvent::OpenFolder(path) => self.navigate(path, NavKind::New, cx),
-            AppEvent::EditFile(path) => cx.emit(ExplorerEvent::EditFile { path }),
+            AppEvent::EditFile(path, find) => cx.emit(ExplorerEvent::EditFile { path, find }),
             AppEvent::EditPacked { packed, over } => {
                 cx.emit(ExplorerEvent::EditPacked { packed, over });
             }

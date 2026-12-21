@@ -187,7 +187,12 @@ impl Workspace {
                 self.open_child_tab(tab_ix, path.clone(), *activate, window, cx);
             }
             ExplorerEvent::LeaveFile { path } => self.navigate_active(path.clone(), window, cx),
-            ExplorerEvent::EditFile { path } => self.edit_file(path.clone(), window, cx),
+            ExplorerEvent::EditFile { path, find } => {
+                self.edit_file(path.clone(), window, cx);
+                if let Some(text) = find {
+                    self.find_text_in_file(text, window, cx);
+                }
+            }
             ExplorerEvent::EditPacked { packed, over } => {
                 self.edit_packed(packed.clone(), *over, window, cx);
             }

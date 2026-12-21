@@ -221,7 +221,7 @@ impl Explorer {
             }
             C::QxpEdit => {
                 if let Some((path, false)) = targets.into_iter().next() {
-                    let _ = self.events_tx.send(AppEvent::EditFile(path));
+                    let _ = self.events_tx.send(AppEvent::EditFile(path, None));
                 }
             }
             C::OpenTerminal => self.open_terminal(&targets),

@@ -504,8 +504,8 @@ pub(crate) enum AppEvent {
     },
     /// Open this folder in Arke (e.g. a shortcut to a folder).
     OpenFolder(PathBuf),
-    /// A document to show in Qxp's editor.
-    EditFile(PathBuf),
+    /// A document to show in Qxp's editor, looking for the text searched for in it, if any.
+    EditFile(PathBuf, Option<String>),
     /// The copy of one in an archive is there, to show in a tab, or in that of the pane `over`.
     EditPacked {
         packed: crate::qxp::packed::Packed,
@@ -729,9 +729,11 @@ pub(crate) enum ExplorerEvent {
     LeaveFile {
         path: PathBuf,
     },
-    /// A document was opened: it goes to the editor.
+    /// A document was opened: it goes to the editor, with `find` looked for in it (it was found
+    /// by a search of contents).
     EditFile {
         path: PathBuf,
+        find: Option<String>,
     },
     /// The same for one in an archive, once it is unpacked.
     EditPacked {
