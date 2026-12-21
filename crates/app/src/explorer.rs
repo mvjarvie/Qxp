@@ -162,7 +162,9 @@ pub(crate) use view::cells::RENAME_MAX_LINES;
 pub(crate) use view::cells::date_cell;
 pub(crate) use view::cells::location_box;
 pub(crate) use view::cells::shown_file_name;
-pub(crate) use view::cells::{entry_icon, entry_visual, kind_icon, path_icon, typed_icon};
+pub(crate) use view::cells::{
+    entry_icon, entry_visual, folder_icon, kind_icon, path_icon, typed_icon,
+};
 #[cfg(test)]
 pub(crate) use view::decor::drawn;
 pub(crate) use view::list::grid_columns;
@@ -1520,7 +1522,12 @@ impl Explorer {
         // clipboard (drawn faded), the column widths, which a drag in any window changes, and
         // folder sizes another tab found out of date.
         subscriptions.extend(crate::redraw::follow(
-            Stores::OPS | Stores::UNDO | Stores::CUT | Stores::PREFS | Stores::SIZES,
+            Stores::OPS
+                | Stores::UNDO
+                | Stores::CUT
+                | Stores::PREFS
+                | Stores::SIZES
+                | Stores::COLORS,
             cx,
         ));
         // Qxp: the files with unsaved text, marked in their rows and listed at the bar's end.

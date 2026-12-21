@@ -621,7 +621,48 @@ impl Explorer {
                     .gap(theme::s_8())
                     .children(buttons),
             )
+            .when(crate::qxp::bar::enabled(), |d| d.child(self.color_row(cx)))
             .child(self.contents_row(cursor == Some(PanelItem::Contents), cx))
+            .into_any_element()
+    }
+
+    /// Qxp: the color tags as dots, as Finder has them; one filters by its color, again clears it.
+    fn color_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        use crate::qxp::colors;
+        use crate::workspace::TooltipBelowExt as _;
+        let now = colors::split(&self.query).map(|(tag, _)| tag);
+        let dots = (0..colors::NAMES.len()).map(|tag| {
+            let on = now == Some(tag);
+            let label = colors::label(tag);
+            div()
+                .id(("qxp-color-filter", tag))
+                .a11y(gpui::Role::CheckBox, label.clone())
+                .aria_toggled(crate::a11y::toggled(on))
+                .size(theme::s_16())
+                .rounded(theme::R_FULL)
+                .cursor_pointer()
+                .bg(theme::tag_color(tag))
+                .border_2()
+                .border_color(if on { theme::text() } else { theme::clear() })
+                .tooltip_below(label)
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    let text = colors::with_term(&this.query, (!on).then_some(tag));
+                    this.write_query(text, None, false, window, cx);
+                }))
+        });
+        div()
+            .id("qxp-color-filters")
+            .a11y(gpui::Role::Group, t!("qxp.color.menu"))
+            .flex()
+            .items_center()
+            .gap(theme::s_8())
+            .child(
+                div()
+                    .text_size(theme::fs_12())
+                    .text_color(theme::text_muted())
+                    .child(t!("qxp.color.menu").into_owned()),
+            )
+            .children(dots)
             .into_any_element()
     }
 

@@ -146,6 +146,10 @@ impl Similar {
 impl Explorer {
     /// Whether similar results could add anything to the exact ones for the query typed.
     fn query_has_similar(&self) -> bool {
+        // Qxp: a `color:` list has no similar names.
+        if crate::qxp::bar::enabled() && crate::qxp::colors::split(&self.query).is_some() {
+            return false;
+        }
         // The clock only shifts date ranges, which doesn't change the name text.
         iq::has_similar(&iq::Query::parse(&self.query, iq::Clock::default()).text)
     }

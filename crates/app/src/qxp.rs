@@ -2,6 +2,7 @@
 
 pub(crate) mod bar;
 mod buffer;
+pub(crate) mod colors;
 mod display;
 pub(crate) mod drafts;
 pub(crate) mod editor;

@@ -2070,6 +2070,39 @@ pub fn folder_colors() -> (Rgba, Rgba) {
     *C.get_or_init(|| (oklch(0.74, 0.14, 75.), oklch(0.85, 0.14, 87.)))
 }
 
+/// Qxp's color tags, as Finder's: red, orange, yellow, green, blue, purple and gray, by hue and
+/// chroma. The same in both themes, like the folder.
+const TAGS: [(f32, f32); 7] = [
+    (27., 0.17),
+    (55., 0.15),
+    (92., 0.14),
+    (145., 0.14),
+    (250., 0.13),
+    (305., 0.14),
+    (0., 0.),
+];
+
+/// How many color tags there are ([`tag_color`]).
+pub const TAG_COUNT: usize = TAGS.len();
+
+/// Color tag `tag`'s own color: its dot, and its folder's front.
+pub fn tag_color(tag: usize) -> Rgba {
+    let (h, c) = TAGS[tag % TAGS.len()];
+    oklch(0.68, c, h)
+}
+
+/// [`folder_colors`] and [`folder_depth_colors`] for a folder of color tag `tag`: back, front,
+/// deep back and lit lip.
+pub fn tag_folder_colors(tag: usize) -> (Rgba, Rgba, Rgba, Rgba) {
+    let (h, c) = TAGS[tag % TAGS.len()];
+    (
+        oklch(0.6, c, h),
+        oklch(0.72, c, h),
+        oklch(0.58, c, h),
+        oklch(0.86, c * 0.6, h),
+    )
+}
+
 /// Large folder art (grid, preview), same in both themes: the back panel a little deeper than the
 /// small icon's so the front flap stands off it, the paper peeking out between them, and the lit
 /// top edge of the front flap.

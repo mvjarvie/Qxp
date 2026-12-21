@@ -296,8 +296,8 @@ fn to_results(found: Found, generation: arke_core::service::Gen) -> SearchResult
 /// task waiting for it, the index size at the last query and the watch on the index. Only this
 /// module reads or changes it; others cancel the query in flight.
 pub(super) struct PcQuery {
-    serial: u64,
-    task: Option<gpui::Task<()>>,
+    pub(super) serial: u64,
+    pub(super) task: Option<gpui::Task<()>>,
     count: Option<usize>,
     watch: Option<gpui::Subscription>,
 }
@@ -696,6 +696,9 @@ impl Explorer {
     /// or scope changed meanwhile). Old results stay until then to avoid flicker.
     pub(crate) fn run_global(&mut self, cx: &mut Context<Self>) {
         self.watch_global(cx);
+        if self.colored_search(cx) {
+            return;
+        }
         self.pc_query.serial += 1;
         let serial = self.pc_query.serial;
         // The index has names only: `content:` is left out (the result area says so).
@@ -803,6 +806,10 @@ impl Explorer {
     /// Placeholder for "this PC" when there's nothing to list yet (off, no text, still indexing);
     /// `None` once there are results.
     pub(super) fn computer_placeholder(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // Qxp: colors are listed without the index.
+        if crate::qxp::bar::enabled() && crate::qxp::colors::split(&self.query).is_some() {
+            return None;
+        }
         if !Self::computer_enabled(cx) {
             return Some(Self::computer_off_state(cx));
         }

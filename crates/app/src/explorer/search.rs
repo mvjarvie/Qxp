@@ -108,6 +108,9 @@ impl Explorer {
     pub(super) fn update_search(&mut self, cx: &mut Context<Self>) {
         // A new query starts a new selection.
         self.reset_search_pick();
+        if self.colored_search(cx) {
+            return;
+        }
         if self.search.global {
             self.run_global(cx);
             return;
@@ -152,6 +155,65 @@ impl Explorer {
         self.similar.unfocus();
     }
 
+    /// Qxp: a search with a `color:` term lists the items of that color (here and below, or all
+    /// of them searching this PC) instead of walking. Returns whether it did.
+    pub(super) fn colored_search(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((tag, needle)) = crate::qxp::bar::enabled()
+            .then(|| crate::qxp::colors::split(&self.query))
+            .flatten()
+        else {
+            return false;
+        };
+        let root = if self.search.global {
+            None
+        } else {
+            self.search
+                .within
+                .clone()
+                .or_else(|| self.current_path().map(Path::to_path_buf))
+        };
+        let paths = crate::qxp::colors::tagged(tag, root.as_deref(), cx);
+        if self.search.root.is_some() {
+            self.search
+                .service
+                .set_query("", crate::platform::sys::clock());
+        }
+        let generation = self.search.service.current_gen();
+        self.pc_query.serial += 1;
+        let serial = self.pc_query.serial;
+        let (tx, rx) = flume::bounded(1);
+        crate::explorer::spawn_thread("qxp-colored", move || {
+            let _ = tx.send(crate::qxp::colors::hits(paths, &needle));
+        });
+        self.pc_query.task = Some(cx.spawn(async move |this, cx| {
+            let Ok(hits) = rx.recv_async().await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.pc_query.serial != serial {
+                    return;
+                }
+                let results = SearchResults {
+                    generation,
+                    root: PathBuf::new(),
+                    matched: u32::try_from(hits.len()).unwrap_or(u32::MAX),
+                    hits: Arc::new(hits),
+                    scanned: 0,
+                    errors: 0,
+                    searching: false,
+                    truncated: false,
+                    contents: false,
+                    read: 0,
+                    similar: 0,
+                };
+                let results = this.arrange_results(results);
+                this.show_search_results(results);
+                cx.notify();
+            });
+        }));
+        true
+    }
+
     /// What the pane lists for `root`, when that is the folder it shows and the listing is
     /// complete and made under the rules in force: the first level of a search there. It holds
     /// the items the pane shows, so what the pane hides (dot-prefixed names or protected files,
@@ -174,6 +236,7 @@ impl Explorer {
         if !self.search.mode
             || self.search.global
             || results.generation != self.search.service.current_gen()
+            || (crate::qxp::bar::enabled() && crate::qxp::colors::split(&self.query).is_some())
         {
             return;
         }

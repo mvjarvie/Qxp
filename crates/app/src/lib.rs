@@ -546,6 +546,7 @@ fn app_main(mut args: Args) {
         theme::set_square_paper();
         arke_core::search::NAMES_TOO.store(true, std::sync::atomic::Ordering::Relaxed);
         qxp::drafts::load(cx);
+        qxp::colors::load(cx);
         platform::sys::sync_ui_settings(cx);
         // Dialogs follow Windows' "move the pointer to the default button" setting.
         components::set_snap_to_default(

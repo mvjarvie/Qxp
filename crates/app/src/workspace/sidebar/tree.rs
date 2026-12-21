@@ -10,7 +10,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use arke_core::archive_path::{holding_file, in_archive};
-use arke_core::filetype::FileKind;
 use gpui::{
     AnimationExt, AnyElement, App, ClickEvent, Context, MouseButton, MouseDownEvent, Pixels,
     SharedString, div, prelude::*, relative, svg,
@@ -23,7 +22,7 @@ use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::components::{IconButton, IconButtonSize};
 use crate::explorer::drop_policy::Role;
-use crate::explorer::{DropPlace, kind_icon, path_icon};
+use crate::explorer::{DropPlace, path_icon};
 use crate::place_names::share_label;
 use crate::settings::{SettingsStore, SidebarSection};
 use crate::shell::{KnownFolder, Place, PlaceKind};
@@ -573,7 +572,10 @@ impl Sidebar {
                     TreeIcon::Place(icon) => {
                         crate::assets::place_visual(path, icon, theme::icon(), theme::text_muted())
                     }
-                    TreeIcon::Folder => kind_icon(FileKind::Folder, theme::icon()),
+                    TreeIcon::Folder => crate::explorer::folder_icon(
+                        theme::icon(),
+                        crate::qxp::colors::of(path, cx),
+                    ),
                     TreeIcon::Custom(image) => gpui::img(image)
                         .size(theme::icon())
                         .flex_none()

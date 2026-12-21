@@ -356,6 +356,30 @@ impl Explorer {
             return;
         }
         let entries = Arc::clone(&model.entries);
+        // Qxp: `color:` keeps the items of that color among those the rest of the query keeps.
+        // shortcut: done here on the UI thread, a map lookup per item; move it off it if huge
+        // folders lag.
+        if crate::qxp::bar::enabled()
+            && let Some((tag, rest)) = crate::qxp::colors::split(&self.query)
+        {
+            let dir = model.path.clone();
+            let query = Query::parse(&rest, crate::platform::sys::clock());
+            let mut found = filter_by_query(&entries, &query, key.4).unwrap_or_else(|| {
+                arke_core::filter::NameHits {
+                    entries: entries.to_vec(),
+                    similar: 0,
+                }
+            });
+            found
+                .entries
+                .retain(|e| crate::qxp::colors::of(&dir.join(&*e.name), cx) == Some(tag));
+            found.similar = found.similar.min(found.entries.len());
+            self.filter.result = Some(Filtered::new(key, &query, found));
+            self.filter.inflight = None;
+            self.filter.task = None;
+            self.drop_filtered_out();
+            return;
+        }
         let query = Query::parse(&self.query, crate::platform::sys::clock());
         if query.content_needle().is_some() {
             self.start_content_filter(key, entries, query, cx);

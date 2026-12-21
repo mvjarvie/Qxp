@@ -68,6 +68,8 @@ pub(in crate::explorer) struct Marks {
     pub(in crate::explorer) words: Option<NameWords>,
     /// Which of them have text typed in Qxp's editor and not saved.
     pub(in crate::explorer) drafts: Vec<bool>,
+    /// Their color tags (Qxp, `qxp/colors.rs`).
+    pub(in crate::explorer) colors: Vec<Option<usize>>,
 }
 
 /// Where the items' cloud states come from.
@@ -144,6 +146,8 @@ pub(in crate::explorer) struct Decoration {
     tip: Option<SharedString>,
     /// Unsaved text in Qxp's editor.
     draft: bool,
+    /// Its color tag (Qxp): a tinted folder, or a dot on a file's icon.
+    color: Option<usize>,
 }
 
 impl Explorer {
@@ -180,6 +184,12 @@ impl Explorer {
                     .map(|n| crate::qxp::drafts::has(&dir.join(&**n), cx))
                     .collect()
             }),
+            colors: here.map_or_else(Vec::new, |dir| {
+                names
+                    .iter()
+                    .map(|n| crate::qxp::colors::of(&dir.join(&**n), cx))
+                    .collect()
+            }),
         }
     }
 
@@ -213,6 +223,10 @@ impl Explorer {
             drafts: hits
                 .iter()
                 .map(|hit| crate::qxp::drafts::has(&root.join(&*hit.name), cx))
+                .collect(),
+            colors: hits
+                .iter()
+                .map(|hit| crate::qxp::colors::of(&root.join(&*hit.name), cx))
                 .collect(),
             // The icons are too small for an app's badge, as in the other rows.
             ..Marks::default()
@@ -318,6 +332,7 @@ impl Explorer {
             cut: marks.cut.get(k).copied().unwrap_or(false),
             tip: cut_off.then(|| whole_name(entry)),
             draft: marks.drafts.get(k).copied().unwrap_or(false),
+            color: marks.colors.get(k).copied().flatten(),
         }
     }
 }
@@ -474,6 +489,13 @@ impl Decoration {
             ItemIcon::Target(target) => entry_icon(target, icon),
             ItemIcon::Type => entry_icon(entry, icon),
         };
+        let visual = match self.color {
+            Some(tag) if entry.is_dir_like() && !matches!(self.icon, ItemIcon::Pictures(_)) => {
+                super::cells::folder_icon(icon, Some(tag))
+            }
+            Some(tag) => with_tag_dot(visual, tag, icon),
+            None => visual,
+        };
         let visual = if arrow {
             with_link_badge(visual, icon)
         } else {
@@ -587,6 +609,27 @@ fn known_visual(entry: &Entry, kind: KnownFolder, icon: Pixels) -> AnyElement {
 
 /// Tests: the marks the views drew of each item, noted where each is drawn, so a view that leaves
 /// one out is told from one that draws it (the window has no text or opacity to read back).
+/// `visual` with a dot of color tag `tag` (Qxp) in its bottom-right corner, as Finder marks files.
+fn with_tag_dot(visual: AnyElement, tag: usize, icon: Pixels) -> AnyElement {
+    let side = (icon * 0.4).max(crate::theme::scaled_px(7.));
+    div()
+        .relative()
+        .flex_none()
+        .child(visual)
+        .child(
+            div()
+                .absolute()
+                .bottom_0()
+                .right_0()
+                .size(side)
+                .rounded(theme::R_FULL)
+                .border_1()
+                .border_color(theme::surface())
+                .bg(theme::tag_color(tag)),
+        )
+        .into_any_element()
+}
+
 #[cfg(test)]
 pub(crate) mod drawn {
     use std::cell::RefCell;

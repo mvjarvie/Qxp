@@ -314,6 +314,20 @@ impl Explorer {
             let edit = item(t!("qxp.menu.edit"), Some("F4"), MenuCommand::QxpEdit);
             entries.insert(1, edit);
         }
+        if crate::qxp::bar::enabled()
+            && !targets.is_empty()
+            && targets.iter().all(|(p, _)| {
+                !arke_core::archive_path::in_archive(p) && !arke_core::site::off_disk(p)
+            })
+        {
+            let at = entries
+                .iter()
+                .position(
+                    |e| matches!(e, MenuEntry::Item(i) if i.command == MenuCommand::Properties),
+                )
+                .unwrap_or(entries.len());
+            entries.insert(at, color_submenu(&targets, cx));
+        }
         let entries = as_set(entries, extended, cx);
         let place = targets
             .first()
@@ -1688,6 +1702,44 @@ fn is_backdrop_image(name: &str) -> bool {
                 .iter()
                 .any(|known| ext.eq_ignore_ascii_case(known))
         })
+}
+
+/// "Color" (Qxp): the targets' color tag, checked when they all have it.
+fn color_submenu(targets: &[(std::path::PathBuf, bool)], cx: &gpui::App) -> MenuEntry {
+    use crate::qxp::colors;
+    let mut now = targets.iter().map(|(p, _)| colors::of(p, cx));
+    let first = now.next().flatten();
+    let same = now.all(|t| t == first);
+    let mut children = vec![
+        checked_item(
+            t!("qxp.color.none"),
+            None,
+            MenuCommand::QxpColor(None),
+            same && first.is_none(),
+        ),
+        MenuEntry::Separator,
+    ];
+    children.extend((0..colors::NAMES.len()).map(|tag| {
+        checked_item(
+            colors::label(tag),
+            None,
+            MenuCommand::QxpColor(u8::try_from(tag).ok()),
+            same && first == Some(tag),
+        )
+    }));
+    MenuEntry::Submenu {
+        label: t!("qxp.color.menu").into(),
+        // No letter of its own: the menu's are Arke's, and one taken here could clash.
+        access: None,
+        enabled: true,
+        icon: None,
+        glyph: Some(Icon::Folder),
+        children,
+        shell: false,
+        lazy: None,
+        key: None,
+        pin: None,
+    }
 }
 
 #[cfg(test)]

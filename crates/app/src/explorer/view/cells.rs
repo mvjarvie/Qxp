@@ -666,6 +666,14 @@ pub(crate) fn folder_with_pictures(pictures: Arc<RenderImage>, size: Pixels) -> 
 /// A kind's icon: folders are two amber layers, files a picture of their kind
 /// (`crate::file_icons`). Where the file is known, [`entry_icon`] or [`typed_icon`] tell more.
 pub(crate) fn kind_icon(kind: FileKind, size: Pixels) -> AnyElement {
+    if kind == FileKind::Folder {
+        return folder_icon(size, None);
+    }
+    crate::file_icons::icon(Look::of(kind, ""), size)
+}
+
+/// A folder `size` wide, in amber or in the color of tag `tag` (Qxp, `qxp/colors.rs`).
+pub(crate) fn folder_icon(size: Pixels, tag: Option<usize>) -> AnyElement {
     let layer = |icon: Icon, color: gpui::Rgba| {
         svg()
             .absolute()
@@ -675,26 +683,24 @@ pub(crate) fn kind_icon(kind: FileKind, size: Pixels) -> AnyElement {
             .path(icon.path())
             .text_color(color)
     };
-    if kind == FileKind::Folder {
-        let base = div().relative().size(size).flex_none();
-        let (back, front) = theme::folder_colors();
-        if size <= small_icon() {
-            return base
-                .child(layer(Icon::FolderBack, back))
-                .child(layer(Icon::FolderFront, front))
-                .into_any_element();
-        }
-        // Large: a deeper back panel, a sheet of paper peeking out and a lit front flap edge, so
-        // the folder has depth next to thumbnails instead of being a flat block.
-        let (deep, paper, lip) = theme::folder_depth_colors();
+    let base = div().relative().size(size).flex_none();
+    let tinted = tag.map(theme::tag_folder_colors);
+    let (back, front) = tinted.map_or_else(theme::folder_colors, |t| (t.0, t.1));
+    if size <= small_icon() {
         return base
-            .child(layer(Icon::FolderLgBack, deep))
-            .child(layer(Icon::FolderLgPaper, paper))
-            .child(layer(Icon::FolderLgFront, front))
-            .child(layer(Icon::FolderLgLip, lip))
+            .child(layer(Icon::FolderBack, back))
+            .child(layer(Icon::FolderFront, front))
             .into_any_element();
     }
-    crate::file_icons::icon(Look::of(kind, ""), size)
+    // Large: a deeper back panel, a sheet of paper peeking out and a lit front flap edge, so
+    // the folder has depth next to thumbnails instead of being a flat block.
+    let (deep, paper, lip) = theme::folder_depth_colors();
+    let (deep, lip) = tinted.map_or((deep, lip), |t| (t.2, t.3));
+    base.child(layer(Icon::FolderLgBack, deep))
+        .child(layer(Icon::FolderLgPaper, paper))
+        .child(layer(Icon::FolderLgFront, front))
+        .child(layer(Icon::FolderLgLip, lip))
+        .into_any_element()
 }
 
 /// The icon of a file of `kind` with the lowercase extension `ext`, which tells formats sharing a

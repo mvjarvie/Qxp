@@ -224,6 +224,10 @@ impl Explorer {
                     let _ = self.events_tx.send(AppEvent::EditFile(path, None));
                 }
             }
+            C::QxpColor(tag) => {
+                let paths: Vec<_> = targets.into_iter().map(|(p, _)| p).collect();
+                crate::qxp::colors::set(&paths, tag.map(usize::from), cx);
+            }
             C::OpenTerminal => self.open_terminal(&targets),
             C::Compress => self.start_compress(&targets, cx),
             C::MoveToNewFolder => self.move_into_new_folder(cx),

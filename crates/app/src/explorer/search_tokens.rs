@@ -39,7 +39,11 @@ impl Explorer {
     pub(super) fn box_query(&self, cx: &App) -> String {
         let typed = self.filter_input.read(cx).committed_text();
         let query = iq::join_conditions(&self.filter_terms, &typed);
-        if self.contents_mode(cx) && !typed.trim().is_empty() {
+        // Qxp: a `color:` search lists items by name, not by what they hold.
+        if self.contents_mode(cx)
+            && !typed.trim().is_empty()
+            && crate::qxp::colors::split(&typed).is_none()
+        {
             iq::set_content_search(&query, true)
         } else {
             query
