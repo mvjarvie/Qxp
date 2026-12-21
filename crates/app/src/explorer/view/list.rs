@@ -1952,18 +1952,9 @@ pub(super) fn flash_at(flash: Option<&(u64, Vec<bool>)>, k: usize) -> Option<u64
 }
 
 /// The line a content search found in a file, small and muted, the text looked for marked as in
-/// names (`None`, or a line whose case changes its length: unmarked).
+/// names and kept in sight (see [`around_word`]).
 fn found_line(line: String, needle: Option<&str>) -> gpui::Div {
-    let lower = line.to_lowercase();
-    let found = needle
-        .map(str::to_lowercase)
-        .filter(|n| !n.is_empty() && lower.len() == line.len())
-        .map_or_default(|n| {
-            lower
-                .match_indices(n.as_str())
-                .map(|(at, m)| at..at + m.len())
-                .collect()
-        });
+    let (line, found) = around_word(&line, needle);
     div()
         .flex_1()
         .min_w_0()
@@ -1971,4 +1962,51 @@ fn found_line(line: String, needle: Option<&str>) -> gpui::Div {
         .text_size(theme::fs_12())
         .text_color(theme::text_muted())
         .child(NameText::new(line.into(), found, theme::found_wash()))
+}
+
+/// `line` from a few words before the first `needle` on (`…` for what's left out), so the word
+/// shows however far along the line it is, with where `needle` is in what's kept. A line whose
+/// case changes its length stays whole and unmarked.
+fn around_word(line: &str, needle: Option<&str>) -> (String, Vec<Range<usize>>) {
+    /// Characters kept before the word, for some context.
+    const BEFORE: usize = 12;
+    let line = line.trim();
+    let lower = line.to_lowercase();
+    let Some(needle) = needle
+        .map(str::to_lowercase)
+        .filter(|n| !n.is_empty() && lower.len() == line.len())
+    else {
+        return (line.to_owned(), Vec::new());
+    };
+    let first = lower.find(&needle).unwrap_or(0);
+    let cut = line[..first]
+        .char_indices()
+        .rev()
+        .nth(BEFORE - 1)
+        // From the start of a word when there's one in reach.
+        .map_or(0, |(cut, _)| line[cut..first].find(' ').map_or(cut, |at| cut + at + 1));
+    let (lead, lower) = if cut > 0 {
+        ("…", &lower[cut..])
+    } else {
+        ("", lower.as_str())
+    };
+    let found = lower
+        .match_indices(&needle)
+        .map(|(at, m)| lead.len() + at..lead.len() + at + m.len())
+        .collect();
+    (format!("{lead}{}", &line[cut..]), found)
+}
+
+#[cfg(test)]
+mod found_line_tests {
+    use super::around_word;
+
+    #[test]
+    fn the_word_stays_in_sight() {
+        let (line, found) = around_word("<p>Some long text before the notable part", Some("NOTA"));
+        assert_eq!(line, "…before the notable part");
+        assert_eq!(&line[found[0].clone()], "nota");
+        assert_eq!(around_word("  la nota  ", Some("nota")).0, "la nota");
+        assert_eq!(around_word("sin", None), ("sin".to_owned(), Vec::new()));
+    }
 }
