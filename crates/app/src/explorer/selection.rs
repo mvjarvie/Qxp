@@ -1001,6 +1001,17 @@ impl Explorer {
             self.cursor = Some(ix);
             self.scroll_to_cursor = None;
         }
+        // Qxp: a hit's Location looks like a link, and one click follows it.
+        if on_location
+            && crate::qxp::bar::enabled()
+            && event.click_count == 1
+            && !(m.control || m.shift || m.alt || m.platform)
+            && !crate::prefs::single_click()
+        {
+            self.open_hit_location(ix, cx);
+            cx.notify();
+            return;
+        }
         // Double-click opens. In single-click mode, opening happens on release (`on_row_click`), so
         // don't open again here: the second click would land on whatever is under the cursor in
         // the new folder. Only the even clicks of a quick run are double-clicks.

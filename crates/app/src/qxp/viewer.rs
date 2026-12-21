@@ -389,6 +389,10 @@ impl Viewer {
         self.doc = opened
             .picture
             .map_or(Doc::Pdf, |p| Doc::Picture(Arc::new(p)));
+        // A search begun while it opened goes to its page now.
+        if self.find.is_some() {
+            self.look(cx);
+        }
     }
 
     /// Frees the pages' pictures, also from the graphics card.

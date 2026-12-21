@@ -66,6 +66,8 @@ pub struct SearchHit {
     pub entry: Entry,
     /// First matching line, for a content search.
     pub snippet: Option<Arc<str>>,
+    /// Qxp ([`NAMES_TOO`]): how often the file has the text, and its first lines with it.
+    pub tally: Option<Arc<crate::content::Tally>>,
 }
 
 /// Snapshot of the current matches, sent to the [`SearchSink`] whenever they change.
@@ -787,6 +789,9 @@ fn walk_tree(
                     progress.read.fetch_add(1, Ordering::Relaxed);
                     if let Some(line) = found {
                         hit.snippet = Some(Arc::from(line));
+                        if NAMES_TOO.load(Ordering::Relaxed) {
+                            hit.tally = matcher.tally(&**fs, &path).map(Arc::new);
+                        }
                         push_hit(injector, progress, hit);
                     }
                 }
@@ -914,6 +919,7 @@ fn hand_root_items(
                 rel: Arc::clone(&entry.name),
                 entry: entry.clone(),
                 snippet: None,
+                tally: None,
             });
         }
         if progress.scanned.fetch_add(1, Ordering::Relaxed) + 1 >= MAX_ITEMS {
@@ -967,6 +973,7 @@ fn from_index(
                 rel: Arc::from(rel),
                 entry,
                 snippet: None,
+                tally: None,
             });
         }
         if progress.scanned.fetch_add(1, Ordering::Relaxed) + 1 >= MAX_ITEMS {
@@ -1050,6 +1057,7 @@ fn walk_items(
                     rel,
                     entry,
                     snippet: None,
+                    tally: None,
                 });
             }
             if progress.scanned.fetch_add(1, Ordering::Relaxed) + 1 >= MAX_ITEMS {

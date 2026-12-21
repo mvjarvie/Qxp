@@ -520,7 +520,9 @@ impl Explorer {
                 Some(press),
                 rename_box_h(self.row_height()),
             ))
-            .children(line.map(|line| found_line(line, needle.as_deref())))
+            .children(
+                line.map(|(line, tally)| found_line(ix, line, needle.as_deref(), tally.as_deref())),
+            )
             .children(super::super::compare::compare_badge(
                 self.compare_mark(&entry.name),
             ))
@@ -1633,7 +1635,7 @@ impl Explorer {
                                     .child(decor.name_text()),
                             )
                             .children(hit.snippet.clone().map(|line| {
-                                found_line(line.to_string(), needle.as_deref())
+                                found_line(ix, line.to_string(), needle.as_deref(), hit.tally.as_deref())
                             }))
                             // At the end of the column, where Details has it.
                             .children(decor.state_badge(ix).map(gpui::Styled::ml_auto)),
@@ -1952,16 +1954,40 @@ pub(super) fn flash_at(flash: Option<&(u64, Vec<bool>)>, k: usize) -> Option<u64
 }
 
 /// The line a content search found in a file, small and muted, the text looked for marked as in
-/// names and kept in sight (see [`around_word`]).
-fn found_line(line: String, needle: Option<&str>) -> gpui::Div {
+/// names and kept in sight (see [`around_word`]). With a `tally` (Qxp): "×3" after it when the
+/// file has the text more than once, and its first lines with it on hover.
+fn found_line(
+    ix: usize,
+    line: String,
+    needle: Option<&str>,
+    tally: Option<&arke_core::content::Tally>,
+) -> gpui::AnyElement {
+    use crate::workspace::TooltipBelowExt as _;
     let (line, found) = around_word(&line, needle);
     div()
+        .id(("found-line", ix))
         .flex_1()
         .min_w_0()
-        .truncate()
+        .flex()
+        .items_center()
+        .gap(theme::s_6())
         .text_size(theme::fs_12())
         .text_color(theme::text_muted())
-        .child(NameText::new(line.into(), found, theme::found_wash()))
+        .child(div().min_w_0().truncate().child(NameText::new(
+            line.into(),
+            found,
+            theme::found_wash(),
+        )))
+        .children(tally.filter(|t| t.count > 1).map(|t| {
+            div()
+                .flex_none()
+                .text_color(theme::text_subtle())
+                .child(format!("×{}", t.count))
+        }))
+        .when_some(tally.filter(|t| t.lines.len() > 1), |d, t| {
+            d.tooltip_below(t.lines.join("\n"))
+        })
+        .into_any_element()
 }
 
 /// `line` from a few words before the first `needle` on (`…` for what's left out), so the word

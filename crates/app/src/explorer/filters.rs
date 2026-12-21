@@ -62,6 +62,9 @@ pub(crate) const FACETS: [Facet; 3] = [Facet::Type, Facet::Size, Facet::Date];
 /// names similar to it are listed too. Any change means recompute.
 pub(super) type FilterKey = (Gen, u64, SortSpec, String, bool);
 
+/// Qxp: what a file found by its contents shows: the line, and how often the file has the text.
+pub(super) type FoundLine = (String, Option<Arc<arke_core::content::Tally>>);
+
 /// A filter result and the inputs it was made from.
 pub(super) struct Filtered {
     pub(super) key: FilterKey,
@@ -71,7 +74,7 @@ pub(super) struct Filtered {
     /// Whether the query could have similar names at all.
     possible: bool,
     /// Qxp: the line holding the text looked for, by name, for files found by their contents.
-    pub(super) lines: Arc<std::collections::HashMap<Arc<str>, String>>,
+    pub(super) lines: Arc<std::collections::HashMap<Arc<str>, FoundLine>>,
 }
 
 impl Filtered {
@@ -162,6 +165,8 @@ struct Match {
     entry: Entry,
     /// The line with the text; `None` for a name that has it (Qxp), listed before those.
     line: Option<String>,
+    /// Qxp: how often the file has the text.
+    tally: Option<Arc<arke_core::content::Tally>>,
 }
 
 /// What a content search's reader threads share.
@@ -994,10 +999,13 @@ impl Explorer {
                     entries: found.iter().map(|m| m.entry.clone()).collect(),
                     similar: found.iter().filter(|m| m.similar).count(),
                 };
-                let lines: std::collections::HashMap<Arc<str>, String> = if names_too {
+                let lines: std::collections::HashMap<Arc<str>, FoundLine> = if names_too {
                     found
                         .iter()
-                        .filter_map(|m| Some((Arc::clone(&m.entry.name), m.line.clone()?)))
+                        .filter_map(|m| {
+                            let line = (m.line.clone()?, m.tally.clone());
+                            Some((Arc::clone(&m.entry.name), line))
+                        })
                         .collect()
                 } else {
                     std::collections::HashMap::new()
@@ -1051,6 +1059,7 @@ impl Reading {
                     at,
                     entry,
                     line: None,
+                    tally: None,
                 };
                 let _ = self.tx.send(Found::Match(hit));
             }
@@ -1097,11 +1106,16 @@ impl Reading {
                         self.read.fetch_add(1, Ordering::Relaxed);
                         if let Some(line) = hit {
                             found.store(true, Ordering::Relaxed);
+                            let tally = self
+                                .names_too
+                                .then(|| self.matcher.tally(&*self.fs, &path).map(Arc::new))
+                                .flatten();
                             let _ = self.tx.send(Found::Match(Match {
                                 similar,
                                 at,
                                 entry: entry.clone(),
                                 line: Some(line),
+                                tally,
                             }));
                         } else if last.elapsed() >= STREAM_EVERY {
                             let _ = self.tx.send(Found::Progress);

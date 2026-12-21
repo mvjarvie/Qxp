@@ -2191,6 +2191,7 @@ mod tests {
             rel: Arc::from(rel),
             entry: Entry::new(name, EntryKind::File, size, modified, 0),
             snippet: None,
+            tally: None,
         })
     }
 

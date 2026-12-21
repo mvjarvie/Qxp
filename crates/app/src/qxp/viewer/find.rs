@@ -51,9 +51,15 @@ fn read(path: &std::path::Path) -> Vec<String> {
 }
 
 impl Viewer {
-    /// A picture has no text to search.
-    pub(crate) const fn searchable(&self) -> bool {
+    /// A picture has no text to search. A PDF can be searched while it opens (a search of its
+    /// contents opened it), and goes to the page once shown ([`Self::look`]).
+    pub(crate) fn searchable(&self) -> bool {
         self.is_pdf()
+            || matches!(self.doc, super::Doc::Loading)
+                && self
+                    .path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
     }
 
     pub(crate) fn open_find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
@@ -118,7 +124,7 @@ impl Viewer {
     }
 
     /// Looks for what is written now, from the page in view.
-    fn look(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn look(&mut self, cx: &mut Context<Self>) {
         let here = self.current();
         let Some(find) = &mut self.find else { return };
         let texts = find.texts.as_deref().unwrap_or_default();

@@ -273,6 +273,7 @@ fn to_results(found: Found, generation: arke_core::service::Gen) -> SearchResult
                     hit.attributes(),
                 ),
                 snippet: None,
+                tally: None,
             })
         })
         .collect();

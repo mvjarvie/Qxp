@@ -155,6 +155,20 @@ fn uncased_or_plain_ascii(c: char) -> bool {
         && !('\u{300}'..='\u{36F}').contains(&c)
 }
 
+/// How often a file has the text looked for, and its first lines with it ([`ContentMatcher::tally`]).
+#[derive(Debug, Default)]
+pub struct Tally {
+    /// Times the text is there.
+    pub count: usize,
+    /// Snippets of the first lines with it, at most [`TALLY_LINES`].
+    pub lines: Vec<String>,
+}
+
+/// Lines a [`Tally`] keeps.
+pub const TALLY_LINES: usize = 3;
+/// Bytes of a file a [`Tally`] reads.
+const TALLY_BYTES: u64 = 4 * 1024 * 1024;
+
 /// Case-insensitive text to find.
 #[derive(Clone, Debug)]
 pub struct ContentMatcher {
@@ -262,6 +276,40 @@ impl ContentMatcher {
                 return Ok(lines.finish());
             }
         }
+    }
+
+    /// A plain text file read again (only those that matched): how many times it has the text
+    /// in its first megabytes, and its first lines with it. `None` for documents (PDF, Office)
+    /// and for text that isn't UTF-8.
+    pub fn tally(&self, fs: &dyn Fs, path: &Path) -> Option<Tally> {
+        if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(document_kind)
+            .is_some()
+        {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        fs.open_sequential(path)
+            .ok()?
+            .take(TALLY_BYTES)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        let mut tally = Tally::default();
+        for line in String::from_utf8_lossy(&bytes).lines() {
+            let times = line.to_lowercase().matches(&self.needle).count();
+            if times == 0 {
+                continue;
+            }
+            tally.count += times;
+            if tally.lines.len() < TALLY_LINES
+                && let Some(shown) = self.match_line(line)
+            {
+                tally.lines.push(shown);
+            }
+        }
+        (tally.count > 0).then_some(tally)
     }
 
     /// The snippet if `line` contains the needle.
@@ -555,6 +603,28 @@ mod tests {
         ContentMatcher::new(needle)
             .unwrap()
             .find_in(&RealFs, path, &AtomicBool::new(false))
+    }
+
+    #[test]
+    fn a_tally_counts_the_text_and_keeps_the_first_lines() {
+        let dir = TempDir::new("tally");
+        let path = dir.file(
+            "t.txt",
+            b"Nota uno nota\nnada\nnota dos\nnota tres\nnota cuatro\n",
+        );
+        let tally = ContentMatcher::new("NOTA")
+            .unwrap()
+            .tally(&RealFs, &path)
+            .unwrap();
+        assert_eq!(tally.count, 5);
+        assert_eq!(tally.lines, ["Nota uno nota", "nota dos", "nota tres"]);
+        let none = dir.file("n.txt", b"nada\n");
+        assert!(
+            ContentMatcher::new("nota")
+                .unwrap()
+                .tally(&RealFs, &none)
+                .is_none()
+        );
     }
 
     #[test]
