@@ -378,6 +378,10 @@ impl Explorer {
             self.pc_query.task = None;
         }
         self.search.global = global;
+        // Qxp: "this PC" can't read contents, so the words lose or regain `content:`.
+        if crate::qxp::bar::enabled() {
+            self.query = self.box_query(cx);
+        }
         if scope == Scope::Here {
             self.set_search_mode(false, cx);
         } else if self.search.mode {
@@ -1025,7 +1029,17 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let scope = self.scope();
-        let here = scope == Scope::Here;
+        // Qxp: one icon says where the box searches, and a second one that it reads contents too.
+        let qxp = always && crate::qxp::bar::enabled();
+        let contents = qxp && self.contents_mode(cx);
+        let here = scope == Scope::Here && !contents;
+        let tip: SharedString = if !qxp {
+            t!("scope.chip_tip").into()
+        } else if contents {
+            format!("{} · {}", scope.label(), t!("filter.contents_tip")).into()
+        } else {
+            scope.label().to_string().into()
+        };
         // "This folder" shows while the box holds a query, so the box says where it filters.
         if here && self.query.is_empty() && !always {
             return None;
@@ -1063,9 +1077,17 @@ impl Explorer {
                             theme::signal()
                         }),
                 )
+                .when(contents, |d| {
+                    d.child(
+                        svg()
+                            .path(Icon::PageLine.path())
+                            .size(theme::icon_sm())
+                            .text_color(theme::signal()),
+                    )
+                })
                 .when(!always, |d| d.child(self.scope_chip_label()))
                 // In the path box a long folder name is cut short, so the query keeps its room.
-                .when(always, |d| {
+                .when(always && !qxp, |d| {
                     d.max_w(crate::theme::scaled_px(160.))
                         .child(
                             div()
@@ -1087,7 +1109,7 @@ impl Explorer {
                 // No tooltip while the strip it opens is showing: it would cover the strip.
                 .when(
                     !(focused && (self.query.is_empty() || self.panel.strip_open)),
-                    |d| d.tooltip_below(t!("scope.chip_tip")),
+                    |d| d.tooltip_below(tip),
                 )
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     // Don't let the box's click select all text again.

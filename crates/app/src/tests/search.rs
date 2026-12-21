@@ -430,6 +430,38 @@ fn filter_chips_and_content_search(cx: &mut TestAppContext) {
     assert_eq!(lines, ["old invoice 7", "pay the Invoice"]);
 }
 
+/// Qxp: "also in contents" keeps the box's words plain and lists the names that have them first,
+/// then the files with them inside.
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn qxp_searches_names_and_contents(cx: &mut TestAppContext) {
+    crate::qxp::bar::enable();
+    let fs = FakeFs::new();
+    fs.insert_dir(
+        r"C:\c",
+        vec![
+            file("memo.txt", 1),
+            file("invoice.pdf", 1),
+            file("todo.txt", 1),
+        ],
+    );
+    fs.set_content(r"C:\c\memo.txt", b"pay the Invoice\n".to_vec());
+    fs.set_content(r"C:\c\todo.txt", b"nothing\n".to_vec());
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\c");
+    wait_until(cx, &view, "load", loaded(r"C:\c"));
+    cx.dispatch_action(FocusFilter);
+    cx.update(|window, cx| view.update(cx, |v, cx| v.toggle_contents(window, cx)));
+    cx.simulate_input("invoice");
+    // Typed plainly, searched inside the files too.
+    assert_eq!(
+        view.update(cx, |v, _| v.query.clone()),
+        r#"content:"invoice""#
+    );
+    wait_until_ticking(cx, &view, "names, then contents", |v| {
+        view_names(v) == ["invoice.pdf", "memo.txt"] && !v.content_searching()
+    });
+}
+
 /// In a network folder the content search reads several files at once: one slow file doesn't hold
 /// up the others, and matches still show in the folder's order.
 #[gpui::test]

@@ -501,6 +501,11 @@ impl Explorer {
             Box::new(cx.listener(move |this, _: &gpui::MouseDownEvent, _, _| {
                 this.on_name_pressed(ix);
             }));
+        // Qxp: a file found by its contents shows the line that has the text.
+        let line = self
+            .shown_filter()
+            .and_then(|f| f.lines.get(&entry.name).cloned());
+        let needle = line.as_ref().and_then(|_| self.content_needle());
         div()
             .flex_1()
             .min_w_0()
@@ -515,6 +520,7 @@ impl Explorer {
                 Some(press),
                 rename_box_h(self.row_height()),
             ))
+            .children(line.map(|line| found_line(line, needle.as_deref())))
             .children(super::super::compare::compare_badge(
                 self.compare_mark(&entry.name),
             ))
@@ -1582,6 +1588,7 @@ impl Explorer {
         let cursor = self.search.cursor;
         let name = decor.name();
         let location = hit_location(base, hit);
+        let needle = hit.snippet.as_ref().and_then(|_| self.content_needle());
         let is_selected = self.hit_selected(ix, hit);
         // As in a folder's rows: no ring when the cursor is the only selected item.
         let is_cursor = cursor == Some(ix) && !(is_selected && self.search_selected_count() <= 1);
@@ -1626,13 +1633,7 @@ impl Explorer {
                                     .child(decor.name_text()),
                             )
                             .children(hit.snippet.clone().map(|line| {
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(theme::fs_12())
-                                    .text_color(theme::text_muted())
-                                    .child(SharedString::from(line))
+                                found_line(line.to_string(), needle.as_deref())
                             }))
                             // At the end of the column, where Details has it.
                             .children(decor.state_badge(ix).map(gpui::Styled::ml_auto)),
@@ -1948,4 +1949,26 @@ pub(in crate::explorer) fn sideways_is_not_down(mut list: gpui::UniformList) -> 
 pub(super) fn flash_at(flash: Option<&(u64, Vec<bool>)>, k: usize) -> Option<u64> {
     let (serial, flags) = flash?;
     flags.get(k).copied().unwrap_or(false).then_some(*serial)
+}
+
+/// The line a content search found in a file, small and muted, the text looked for marked as in
+/// names (`None`, or a line whose case changes its length: unmarked).
+fn found_line(line: String, needle: Option<&str>) -> gpui::Div {
+    let lower = line.to_lowercase();
+    let found = needle
+        .map(str::to_lowercase)
+        .filter(|n| !n.is_empty() && lower.len() == line.len())
+        .map_or_default(|n| {
+            lower
+                .match_indices(n.as_str())
+                .map(|(at, m)| at..at + m.len())
+                .collect()
+        });
+    div()
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .text_size(theme::fs_12())
+        .text_color(theme::text_muted())
+        .child(NameText::new(line.into(), found, theme::found_wash()))
 }

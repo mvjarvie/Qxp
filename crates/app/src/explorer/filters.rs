@@ -70,6 +70,8 @@ pub(super) struct Filtered {
     similar: usize,
     /// Whether the query could have similar names at all.
     possible: bool,
+    /// Qxp: the line holding the text looked for, by name, for files found by their contents.
+    pub(super) lines: Arc<std::collections::HashMap<Arc<str>, String>>,
 }
 
 impl Filtered {
@@ -80,6 +82,7 @@ impl Filtered {
             entries: Arc::new(found.entries),
             similar: found.similar,
             possible: iq::has_similar(&query.text),
+            lines: Arc::default(),
         }
     }
 
@@ -157,6 +160,8 @@ struct Match {
     /// Its place among the files read.
     at: usize,
     entry: Entry,
+    /// The line with the text; `None` for a name that has it (Qxp), listed before those.
+    line: Option<String>,
 }
 
 /// What a content search's reader threads share.
@@ -170,6 +175,8 @@ struct Reading {
     /// Files to read.
     total: Arc<AtomicUsize>,
     tx: flume::Sender<Found>,
+    /// Qxp: names with the text are matches too, without reading them.
+    names_too: bool,
 }
 
 /// Where the panel and its filter buttons were drawn last frame, so a filter's menu can open
@@ -381,6 +388,12 @@ impl Explorer {
         // keeps its distance from the end, where `content:"…"` is.
         let (terms, rest) = iq::take_conditions(&text, false);
         let caret = caret.map(|at| rest.len().saturating_sub(text.len().saturating_sub(at)));
+        // Qxp: the box shows plain words; `box_query` adds `content:` back when the mode is on.
+        let (rest, caret) = if crate::qxp::bar::enabled() {
+            (iq::set_content_search(&rest, false), None)
+        } else {
+            (rest, caret)
+        };
         self.filter_terms = terms;
         // Ctrl+Z in the box takes the filter back out.
         self.filter_input.update(cx, |input, cx| {
@@ -388,7 +401,7 @@ impl Explorer {
             let at = caret.unwrap_or(rest.len());
             input.select_range(at..at, cx);
         });
-        self.query = iq::join_conditions(&self.filter_terms, &rest);
+        self.query = self.box_query(cx);
         self.panel.strip_open = true;
         self.on_query_changed(cx);
         let focus = self.filter_input.read(cx).focus_handle(cx);
@@ -411,10 +424,15 @@ impl Explorer {
     }
 
     pub(crate) fn toggle_contents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let on = !iq::has_content_term(&self.query);
-        // Qxp: the next search starts the way it is left.
-        crate::settings::SettingsStore::global(cx)
-            .update(cx, |s, cx| s.update(|st| st.search_contents = on, cx));
+        let on = !self.contents_on(cx);
+        if crate::qxp::bar::enabled() {
+            // Qxp: a mode kept in the settings, so the next search starts the way it is left.
+            crate::settings::SettingsStore::global(cx)
+                .update(cx, |s, cx| s.update(|st| st.search_contents = on, cx));
+            self.panel.menu = None;
+            self.write_query(self.query.clone(), None, false, window, cx);
+            return;
+        }
         let text = iq::set_content_search(&self.query, on);
         // Empty `content:""`: put the caret between the quotes, ready to type.
         let empty = on && text.ends_with("\"\"");
@@ -448,6 +466,22 @@ impl Explorer {
         self.contents_unavailable().is_none() || iq::has_content_term(&self.query)
     }
 
+    /// Qxp: "also in contents" is on (a kept mode, see `toggle_contents`), whether or not this
+    /// place can read them. Arke: the query has a `content:` term.
+    pub(crate) fn contents_on(&self, cx: &gpui::App) -> bool {
+        if crate::qxp::bar::enabled() {
+            crate::settings::SettingsStore::try_global(cx)
+                .is_some_and(|s| s.read(cx).settings.search_contents)
+        } else {
+            iq::has_content_term(&self.query)
+        }
+    }
+
+    /// Qxp: typed words are also looked for inside files here.
+    pub(crate) fn contents_mode(&self, cx: &gpui::App) -> bool {
+        crate::qxp::bar::enabled() && self.contents_on(cx) && self.contents_unavailable().is_none()
+    }
+
     /// The value a Type, Size or Date filter shows; `None` when off.
     pub(crate) fn facet_value(&self, facet: Facet) -> Option<String> {
         let text = self.query.as_str();
@@ -464,7 +498,11 @@ impl Explorer {
 
     /// Some filter is set (Clear filters shows).
     pub(crate) fn any_filter(&self) -> bool {
-        FACETS.iter().any(|f| self.facet_value(*f).is_some()) || iq::has_content_term(&self.query)
+        FACETS
+            .iter()
+            .filter(|f| !(crate::qxp::bar::enabled() && **f == Facet::Content))
+            .any(|f| self.facet_value(*f).is_some())
+            || (!crate::qxp::bar::enabled() && iq::has_content_term(&self.query))
     }
 
     /// Rows of `facet`'s menu for the current text.
@@ -776,12 +814,18 @@ impl Explorer {
 
     /// "Search file contents" switch, with what it does or why it can't be used here.
     fn contents_row(&self, at: bool, cx: &mut Context<Self>) -> AnyElement {
-        let on = iq::has_content_term(&self.query);
-        let usable = self.contents_usable();
+        let on = self.contents_on(cx);
+        let usable = self.contents_usable() || on;
         let label = t!("filter.contents_tip").into_owned();
         let detail = self
             .contents_unavailable()
-            .unwrap_or_else(|| t!("filter.contents_desc"))
+            .unwrap_or_else(|| {
+                if crate::qxp::bar::enabled() {
+                    t!("qxp.search_contents_also")
+                } else {
+                    t!("filter.contents_desc")
+                }
+            })
             .into_owned();
         div()
             .id("filter-contents")
@@ -925,12 +969,13 @@ impl Explorer {
             read: Arc::clone(&filter.read),
             total: Arc::clone(&filter.total),
             tx,
+            names_too: crate::qxp::bar::enabled(),
         };
         self.filter.content = Some(filter);
         // Start empty: the last query's matches would be wrong for this one.
         self.filter.result = Some(Filtered::new(key.clone(), &query, NameHits::default()));
         self.filter.inflight = Some(key.clone());
-        let (asked, similar) = (query.clone(), key.4);
+        let (asked, similar, names_too) = (query.clone(), key.4, reading.names_too);
         spawn_thread("content-filter", move || {
             reading.run(&entries, &asked, similar);
         });
@@ -949,12 +994,22 @@ impl Explorer {
                     entries: found.iter().map(|m| m.entry.clone()).collect(),
                     similar: found.iter().filter(|m| m.similar).count(),
                 };
+                let lines: std::collections::HashMap<Arc<str>, String> = if names_too {
+                    found
+                        .iter()
+                        .filter_map(|m| Some((Arc::clone(&m.entry.name), m.line.clone()?)))
+                        .collect()
+                } else {
+                    std::collections::HashMap::new()
+                };
                 let current = this
                     .update(cx, |this, cx| {
                         if this.filter.inflight.as_ref() != Some(&key) {
                             return false;
                         }
-                        this.filter.result = Some(Filtered::new(key.clone(), &query, hits));
+                        let mut result = Filtered::new(key.clone(), &query, hits);
+                        result.lines = Arc::new(lines);
+                        this.filter.result = Some(result);
                         if done {
                             this.filter.inflight = None;
                         }
@@ -978,8 +1033,30 @@ impl Reading {
     /// similar ones if `similar` asks for them or none of the others has the text (as a search
     /// of the subfolders falls back to them).
     fn run(&self, entries: &[Entry], query: &Query, similar: bool) {
-        let (names, mut others) = candidates(entries, query, similar);
-        let found = self.read_files(names, false) || self.cancel.load(Ordering::Relaxed);
+        let (mut names, mut others) = candidates(entries, query, similar);
+        let mut by_names = false;
+        if self.names_too {
+            // Qxp: the names with the text first, then the contents of the rest.
+            let by_name = Query {
+                text: query.content.clone().unwrap_or_default(),
+                content: None,
+                ..query.clone()
+            };
+            let hits = candidates(entries, &by_name, false).0;
+            names.retain(|e| !hits.iter().any(|h| h.name == e.name));
+            by_names = !hits.is_empty();
+            for (at, entry) in hits.into_iter().enumerate() {
+                let hit = Match {
+                    similar: false,
+                    at,
+                    entry,
+                    line: None,
+                };
+                let _ = self.tx.send(Found::Match(hit));
+            }
+        }
+        let found =
+            self.read_files(names, false) || by_names || self.cancel.load(Ordering::Relaxed);
         if !(found || similar) && others.is_empty() && iq::has_similar(&query.text) {
             others = candidates(entries, query, true).1;
         }
@@ -1018,12 +1095,13 @@ impl Reading {
                         let path = self.dir.join(&*entry.name);
                         let hit = self.matcher.find_in(&*self.fs, &path, &self.cancel);
                         self.read.fetch_add(1, Ordering::Relaxed);
-                        if hit.is_some() {
+                        if let Some(line) = hit {
                             found.store(true, Ordering::Relaxed);
                             let _ = self.tx.send(Found::Match(Match {
                                 similar,
                                 at,
                                 entry: entry.clone(),
+                                line: Some(line),
                             }));
                         } else if last.elapsed() >= STREAM_EVERY {
                             let _ = self.tx.send(Found::Progress);
@@ -1051,7 +1129,8 @@ fn candidates(entries: &[Entry], query: &Query, similar: bool) -> (Vec<Entry>, V
 fn take(msg: Found, found: &mut Vec<Match>) -> bool {
     match msg {
         Found::Match(hit) => {
-            let place = found.partition_point(|m| (m.similar, m.at) < (hit.similar, hit.at));
+            let key = |m: &Match| (m.similar, m.line.is_some(), m.at);
+            let place = found.partition_point(|m| key(m) < key(&hit));
             found.insert(place, hit);
             false
         }

@@ -809,7 +809,7 @@ impl Explorer {
     }
 
     /// Qxp: the text a search of contents looks for, to be looked for in the file opened.
-    fn content_needle(&self) -> Option<String> {
+    pub(super) fn content_needle(&self) -> Option<String> {
         arke_core::index_query::Query::parse(&self.query, arke_core::index_query::Clock::default())
             .content_needle()
             .map(str::to_owned)

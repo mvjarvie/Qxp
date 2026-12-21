@@ -711,6 +711,9 @@ fn push_hit(injector: &Injector<Arc<SearchHit>>, progress: &Progress, hit: Searc
     });
 }
 
+/// Qxp: a content search also lists the items whose name has every word looked for, unread.
+pub static NAMES_TOO: AtomicBool = AtomicBool::new(false);
+
 /// Walks the tree; plain searches add every item passing the filters, content searches hand
 /// those files to reader threads, which add the matches.
 fn walk_tree(
@@ -759,6 +762,17 @@ fn walk_tree(
         });
     let mut name_matcher = nucleo::Matcher::default();
     let mut buf = Vec::new();
+    let words: Vec<String> = if NAMES_TOO.load(Ordering::Relaxed) {
+        spec.query
+            .content_needle()
+            .unwrap_or_default()
+            .to_lowercase()
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect()
+    } else {
+        Vec::new()
+    };
     std::thread::scope(|scope| {
         let (tx, rx) = flume::bounded::<SearchHit>(1024);
         for _ in 0..read_threads {
@@ -787,6 +801,13 @@ fn walk_tree(
             cancel,
             progress,
             &mut |hit| {
+                if !words.is_empty() {
+                    let name = hit.entry.name.to_lowercase();
+                    if words.iter().all(|w| name.contains(w.as_str())) {
+                        push_hit(injector, progress, hit);
+                        return;
+                    }
+                }
                 if !crate::content::worth_reading(&hit.entry) {
                     return;
                 }

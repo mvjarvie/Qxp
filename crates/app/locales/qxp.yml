@@ -1728,3 +1728,19 @@ qxp.search_contents_desc:
   it: Una ricerca inizia con questa opzione come è stata lasciata l’ultima volta nella casella di ricerca
   pl: Wyszukiwanie zaczyna się z tą opcją ustawioną tak, jak ostatnio w polu wyszukiwania
   uk: Пошук починається з цим параметром у тому стані, у якому його залишили в полі пошуку
+qxp.search_contents_also:
+  en: Also finds files with the text inside them, including PDF and Office documents, and shows the line
+  zh-TW: 也會找出內文含有該文字的檔案（包括 PDF 和 Office 文件），並顯示該行
+  zh-CN: 也会找出内容含有该文字的文件（包括 PDF 和 Office 文档），并显示该行
+  de: Findet auch Dateien, die den Text enthalten, auch PDF- und Office-Dokumente, und zeigt die Zeile
+  es: También encuentra los archivos que tienen el texto dentro, incluidos PDF y documentos de Office, y muestra la línea
+  pt-BR: Também encontra arquivos que têm o texto dentro, incluindo PDF e documentos do Office, e mostra a linha
+  ja: テキストを含むファイルも検索し（PDF や Office 文書を含む）、その行を表示します
+  ru: "Также находит файлы, содержащие текст, включая PDF и документы Office, и показывает строку"
+  fr: "Trouve aussi les fichiers qui contiennent le texte, y compris les PDF et documents Office, et affiche la ligne"
+  ko: 텍스트가 들어 있는 파일도 찾고(PDF 및 Office 문서 포함) 해당 줄을 보여 줍니다
+  th: ค้นหาไฟล์ที่มีข้อความอยู่ภายในด้วย รวมถึง PDF และเอกสาร Office และแสดงบรรทัดนั้น
+  vi: Cũng tìm các tệp có chứa văn bản bên trong, kể cả PDF và tài liệu Office, và hiện dòng đó
+  it: Trova anche i file che contengono il testo, inclusi PDF e documenti Office, e mostra la riga
+  pl: Znajduje też pliki zawierające tekst, w tym PDF i dokumenty Office, i pokazuje wiersz
+  uk: "Також знаходить файли, що містять текст, зокрема PDF і документи Office, і показує рядок"

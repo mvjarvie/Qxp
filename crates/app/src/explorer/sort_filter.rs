@@ -418,21 +418,6 @@ impl Explorer {
             InputEvent::Changed => {
                 self.take_typed_conditions(cx);
                 let query = self.box_query(cx);
-                // Qxp: a search begun with "Search in file contents" left on looks there again.
-                if self.query.is_empty()
-                    && !query.is_empty()
-                    && !arke_core::index_query::has_content_term(&query)
-                    && crate::settings::SettingsStore::global(cx)
-                        .read(cx)
-                        .settings
-                        .search_contents
-                    && self.contents_usable()
-                {
-                    let text = arke_core::index_query::set_content_search(&query, true);
-                    let caret = text.len() - 1;
-                    self.write_query(text, Some(caret), true, window, cx);
-                    return;
-                }
                 if query != self.query {
                     self.query = query;
                     self.panel.strip_open = false;

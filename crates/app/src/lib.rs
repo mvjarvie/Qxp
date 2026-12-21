@@ -534,6 +534,7 @@ fn app_main(mut args: Args) {
         start_type_names(cx);
         cx.set_global(qxp::OpenDocuments);
         qxp::bar::enable();
+        arke_core::search::NAMES_TOO.store(true, std::sync::atomic::Ordering::Relaxed);
         qxp::drafts::load(cx);
         platform::sys::sync_ui_settings(cx);
         // Dialogs follow Windows' "move the pointer to the default button" setting.

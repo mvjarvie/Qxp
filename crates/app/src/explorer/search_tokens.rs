@@ -38,7 +38,12 @@ impl Explorer {
     /// The query the box holds: its tokens, then the text typed (without an IME composition).
     pub(super) fn box_query(&self, cx: &App) -> String {
         let typed = self.filter_input.read(cx).committed_text();
-        iq::join_conditions(&self.filter_terms, &typed)
+        let query = iq::join_conditions(&self.filter_terms, &typed);
+        if self.contents_mode(cx) && !typed.trim().is_empty() {
+            iq::set_content_search(&query, true)
+        } else {
+            query
+        }
     }
 
     /// The box's tokens or its text changed: the query follows, and the filter or search runs
