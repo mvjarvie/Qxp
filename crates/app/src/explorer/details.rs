@@ -195,11 +195,15 @@ impl Explorer {
         } else {
             return None;
         };
-        Some(layout::columns(
-            self.measured.pane_width - layout::list_chrome(),
-            self.col_user_width(Col::Name).or(held_name),
-            &others,
-        ))
+        let room = self.measured.pane_width - layout::list_chrome();
+        let mut name = self.col_user_width(Col::Name);
+        // Qxp: a Name dragged wider in a wider window gives way to a narrower one, instead of
+        // the list scrolling sideways for it.
+        if crate::qxp::bar::enabled() {
+            let fits = layout::columns(room, None, &others).name;
+            name = name.map(|w| w.min(fits));
+        }
+        Some(layout::columns(room, name.or(held_name), &others))
     }
 
     /// Width of `col` as laid out now (Name's follows the pane until the user sizes it).

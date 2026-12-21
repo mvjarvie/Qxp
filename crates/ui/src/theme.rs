@@ -353,7 +353,18 @@ pub fn paper_gap() -> Pixels {
 /// The paper's corner radius. It shrinks with [`paper_gap`] so the paper's corner keeps close to
 /// the window's own (8 px) corner; a large radius in a thin gap looks loose.
 pub fn r_paper() -> Pixels {
+    if SQUARE_PAPER.load(Ordering::Relaxed) {
+        return px(0.);
+    }
     by_room(6., 8., 12.)
+}
+
+/// The paper has square corners (Qxp). Set once at startup, before the first window.
+static SQUARE_PAPER: AtomicBool = AtomicBool::new(false);
+
+/// Square paper corners from now on ([`r_paper`] is 0).
+pub fn set_square_paper() {
+    SQUARE_PAPER.store(true, Ordering::Relaxed);
 }
 
 // --- The file list's insets (#448) ---

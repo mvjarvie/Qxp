@@ -543,6 +543,7 @@ fn app_main(mut args: Args) {
         start_type_names(cx);
         cx.set_global(qxp::OpenDocuments);
         qxp::bar::enable();
+        theme::set_square_paper();
         arke_core::search::NAMES_TOO.store(true, std::sync::atomic::Ordering::Relaxed);
         qxp::drafts::load(cx);
         platform::sys::sync_ui_settings(cx);
