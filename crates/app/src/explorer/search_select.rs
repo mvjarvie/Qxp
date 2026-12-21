@@ -292,7 +292,20 @@ impl Explorer {
             None if self.similar_focused() => None,
             None => Some(0),
         };
-        self.search.results = Some(results);
+        // Back from a hit's location: the cursor on that hit again, once the walk finds it.
+        if let Some(rel) = &self.search.reselect
+            && let Some(ix) = results.hits.iter().position(|h| h.rel == *rel)
+        {
+            self.search.reselect = None;
+            self.search.cursor = Some(ix);
+            self.search.results = Some(results);
+            let row = self.search_row_of(ix);
+            self.search
+                .scroll
+                .scroll_to_item(row, ScrollStrategy::Nearest);
+        } else {
+            self.search.results = Some(results);
+        }
         self.sync_search_pick();
     }
 
@@ -444,6 +457,7 @@ impl Explorer {
             let ret = back.map(|from| SearchReturn {
                 at: parent.to_path_buf(),
                 from,
+                hit: Arc::clone(&hit.rel),
                 text: self.filter_input.read(cx).text().to_string(),
                 terms: self.filter_terms.clone(),
                 scope: self.scope(),
@@ -490,6 +504,7 @@ impl Explorer {
             self.on_query_changed(cx);
         } else {
             self.set_scope(r.scope, cx);
+            self.search.reselect = Some(r.hit);
         }
     }
 }
@@ -499,6 +514,8 @@ pub(crate) struct SearchReturn {
     /// The location's folder, and the one searched from.
     at: PathBuf,
     from: PathBuf,
+    /// The hit whose location it was: the cursor goes back to it.
+    hit: Arc<str>,
     text: String,
     terms: Vec<String>,
     scope: super::scope::Scope,

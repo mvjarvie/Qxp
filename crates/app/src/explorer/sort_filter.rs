@@ -503,6 +503,7 @@ impl Explorer {
         }
         self.query.clear();
         self.filter_terms.clear();
+        self.search.reselect = None;
         // A scope still waiting for the first character goes too, with its "Search in this
         // folder" root.
         if self.search.waiting.take().is_some() {

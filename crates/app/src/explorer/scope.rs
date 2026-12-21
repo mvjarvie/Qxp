@@ -1336,7 +1336,8 @@ impl Explorer {
             .id("search-panel-backdrop")
             .w(window.viewport_size().width)
             .h(window.viewport_size().height)
-            .occlude()
+            // The wheel still scrolls the list below.
+            .block_mouse_except_scroll()
             .on_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, cx| {
                 this.panel.dismiss();
                 cx.stop_propagation();

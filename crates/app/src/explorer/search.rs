@@ -46,6 +46,8 @@ pub(crate) struct Search {
     pub(crate) cursor: Option<usize>,
     /// The results list's scroll position.
     pub(super) scroll: UniformListScrollHandle,
+    /// Qxp: the hit to put the cursor on when it arrives (back from its location).
+    pub(super) reselect: Option<Arc<str>>,
 }
 
 impl Search {
@@ -63,6 +65,7 @@ impl Search {
             gone: Vec::new(),
             cursor: None,
             scroll: UniformListScrollHandle::new(),
+            reselect: None,
         }
     }
 
