@@ -287,6 +287,9 @@ impl Explorer {
                         stepped,
                         kind,
                     });
+                    if kind == NavKind::Back {
+                        self.search_returned(&path, cx);
+                    }
                 }
                 let Some(model) = self.model.as_mut().filter(|m| m.generation == generation) else {
                     return;

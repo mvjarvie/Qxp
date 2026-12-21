@@ -155,6 +155,8 @@ pub(crate) struct Editor {
     scroll_y: f64,
     /// The next frame scrolls to the caret, or to the end.
     follow: bool,
+    /// The next frame puts the caret's row in the middle (a match found).
+    centre: bool,
     to_end: bool,
     /// The log's end stays in sight as it grows.
     tail: bool,
@@ -310,6 +312,7 @@ impl Editor {
             scroll_x: 0.,
             scroll_y: 0.,
             follow: false,
+            centre: false,
             to_end: false,
             tail: false,
             shown: Vec::new(),

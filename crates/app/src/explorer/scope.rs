@@ -1320,10 +1320,40 @@ impl Explorer {
             // Last, so it covers what is below its button.
             .children(self.render_filter_menu(keyboard, cx));
         let panel = Self::bind_panel_actions(panel, cx);
-        float_under_box(
+        let floating = float_under_box(
             box_width,
             crate::motion::appear(panel, "search-panel-appear", 0., -crate::motion::NUDGE),
-        )
+        );
+        Self::outside_closes(floating, window, cx)
+    }
+
+    /// Qxp: a click anywhere outside the panel closes it, and goes no further (not a file).
+    fn outside_closes(floating: AnyElement, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if !crate::qxp::bar::enabled() {
+            return floating;
+        }
+        let backdrop = div()
+            .id("search-panel-backdrop")
+            .w(window.viewport_size().width)
+            .h(window.viewport_size().height)
+            .occlude()
+            .on_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.panel.dismiss();
+                cx.stop_propagation();
+                cx.notify();
+            }));
+        div()
+            .child(floating)
+            .child(
+                deferred(
+                    anchored()
+                        .position_mode(gpui::AnchoredPositionMode::Window)
+                        .position(gpui::Point::default())
+                        .child(backdrop),
+                )
+                .with_priority(1),
+            )
+            .into_any_element()
     }
 }
 

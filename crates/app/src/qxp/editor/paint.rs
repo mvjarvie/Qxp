@@ -34,6 +34,9 @@ impl Editor {
         if std::mem::take(&mut self.follow) {
             self.scroll_to_caret(window);
         }
+        if std::mem::take(&mut self.centre) {
+            self.scroll_caret_to_middle();
+        }
         // A shorter text or window may leave it past the end.
         self.scroll_by(px(0.), px(0.));
         let view = f64::from(f32::from(bounds.size.height));

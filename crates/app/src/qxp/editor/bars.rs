@@ -434,6 +434,7 @@ impl Editor {
             self.buffer.one_caret();
             self.buffer.select(found);
             self.follow = true;
+            self.centre = true;
             self.unfold_caret();
         }
         cx.notify();

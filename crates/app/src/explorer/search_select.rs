@@ -440,12 +440,69 @@ impl Explorer {
         };
         let path = root.join(&*hit.rel);
         if let Some(parent) = path.parent() {
+            let back = self.current_path().map(std::path::Path::to_path_buf);
+            let ret = back.map(|from| SearchReturn {
+                at: parent.to_path_buf(),
+                from,
+                text: self.filter_input.read(cx).text().to_string(),
+                terms: self.filter_terms.clone(),
+                scope: self.scope(),
+                within: self.search.within.clone(),
+                armed: false,
+            });
             self.navigate_selecting(
                 parent.to_path_buf(),
                 NavKind::New,
                 Some(Arc::clone(&hit.entry.name)),
                 cx,
             );
+            // After `navigate_selecting`, which resets the search.
+            self.search_return = ret;
         }
     }
+
+    /// Back from the folder a hit's location opened: Back goes on to the search, armed here.
+    pub(super) fn arm_search_return(&mut self) {
+        let here = self.display_path().map(std::path::Path::to_path_buf);
+        match &mut self.search_return {
+            Some(r) if here.is_some_and(|h| super::same_folder(&h, &r.at)) => {
+                r.armed = true;
+            }
+            _ => self.search_return = None,
+        }
+    }
+
+    /// Back arrived at `path`: the search left from there comes back, with its scope and text.
+    pub(super) fn search_returned(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        let Some(r) = self
+            .search_return
+            .take_if(|r| r.armed && super::same_folder(path, &r.from))
+        else {
+            return;
+        };
+        self.filter_terms = r.terms;
+        self.filter_input
+            .update(cx, |input, cx| input.set_text(&r.text, cx));
+        self.query = self.box_query(cx);
+        self.search.waiting = None;
+        self.search.within = r.within;
+        if r.scope == super::scope::Scope::Here {
+            self.on_query_changed(cx);
+        } else {
+            self.set_scope(r.scope, cx);
+        }
+    }
+}
+
+/// What `search_returned` puts back.
+pub(crate) struct SearchReturn {
+    /// The location's folder, and the one searched from.
+    at: PathBuf,
+    from: PathBuf,
+    text: String,
+    terms: Vec<String>,
+    scope: super::scope::Scope,
+    within: Option<PathBuf>,
+    /// Back was pressed in `at`.
+    armed: bool,
 }

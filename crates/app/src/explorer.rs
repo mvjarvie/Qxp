@@ -1147,6 +1147,8 @@ pub(crate) struct Explorer {
     /// The conditions shown as tokens in the search box (Type, Size, Date terms,
     /// `search_tokens.rs`); the box's text input holds the rest of the query.
     filter_terms: Vec<String>,
+    /// Qxp: the search left for a hit's location, back with Back (`search_select.rs`).
+    search_return: Option<search_select::SearchReturn>,
     /// The query's result over this folder and the filter computing it (`filters.rs` keeps
     /// it).
     filter: filters::ListFilter,
@@ -1570,6 +1572,7 @@ impl Explorer {
             filter_input,
             query: String::new(),
             filter_terms: Vec::new(),
+            search_return: None,
             filter: filters::ListFilter::default(),
             panel: scope::SearchPanel::new(cx.focus_handle()),
             search_pick: search_select::SearchPick::default(),

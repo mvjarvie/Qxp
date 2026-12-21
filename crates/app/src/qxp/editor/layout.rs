@@ -648,6 +648,15 @@ impl Editor {
         }
     }
 
+    /// The caret's row in the middle of the view, as far as the text lets it.
+    pub(super) fn scroll_caret_to_middle(&mut self) {
+        let Some(row) = self.layout.rows.get(self.row_of(self.buffer.caret())) else {
+            return;
+        };
+        let view = f64::from(f32::from(self.bounds.size.height));
+        self.scroll_y = (row.y + f64::from(row.height) / 2. - view / 2.).max(0.);
+    }
+
     /// The most it scrolls down: the last row may go up to the middle, to write with room below.
     fn most_down(&self) -> f64 {
         let view = f64::from(f32::from(self.bounds.size.height));

@@ -595,6 +595,7 @@ impl Explorer {
             return;
         }
         if !self.locked {
+            self.arm_search_return();
             self.step_history(NavKind::Back, cx);
         }
     }
