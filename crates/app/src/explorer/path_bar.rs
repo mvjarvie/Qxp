@@ -316,9 +316,25 @@ pub(super) struct PathBar {
     pub(super) finder: Option<AnyElement>,
     /// Width of the title bar slot the bar fills.
     pub(super) slot: SlotWidth,
+    /// The width the slot gets in the frame being drawn, worked out from the row's layout (see
+    /// [`Self::room`]); `None` while the row is squeezed or not measured yet.
+    ahead: std::cell::Cell<Option<Pixels>>,
 }
 
 impl PathBar {
+    /// The room the breadcrumbs fit in: the slot's width this frame when the row's layout says
+    /// it, else the one measured on the frame before. The measured width is a frame late
+    /// when the row's info changes with the folder (going up selects the folder left, which
+    /// swaps the buttons), which made the levels fold wrongly for a frame (#2129).
+    pub(super) fn room(&self) -> Pixels {
+        self.ahead.get().unwrap_or_else(|| self.slot.get())
+    }
+
+    /// Records the slot's width for this frame from the row's layout, or forgets it.
+    pub(super) fn set_ahead(&self, width: Option<Pixels>) {
+        self.ahead.set(width);
+    }
+
     pub(super) fn new(input: Entity<TextInput>) -> Self {
         Self {
             input,
@@ -332,6 +348,7 @@ impl PathBar {
             file: None,
             finder: None,
             slot: SlotWidth::default(),
+            ahead: std::cell::Cell::new(None),
         }
     }
 
@@ -1057,7 +1074,7 @@ impl Explorer {
             .display_path()
             .map_or_default(arke_core::path::breadcrumbs);
         for (label, path) in &mut crumbs {
-            if let Some(name) = crate::place_names::shown_name(&self.display.place_names, path) {
+            if let Some(name) = self.place_name(path) {
                 *label = name;
             }
         }
@@ -1172,7 +1189,7 @@ impl Explorer {
         let total = crumbs.len();
         // Too narrow even for "… › current folder" (a split pane in a small window): just the
         // current folder. Up still goes up.
-        let slot = self.path_bar.slot.get();
+        let slot = self.path_bar.room();
         if compact && total > 1 && slot > px(0.) && slot < theme::scaled_px(140.) {
             let hidden = crumbs[..total - 1].to_vec();
             let current = crumbs.into_iter().last();
@@ -1220,7 +1237,7 @@ impl Explorer {
         compact: bool,
         window: &Window,
     ) -> (Option<std::ops::Range<usize>>, bool) {
-        let slot = self.path_bar.slot.get();
+        let slot = self.path_bar.room();
         if slot <= px(0.) {
             return (None, compact);
         }
