@@ -32,28 +32,33 @@ fn place(path: &Path) -> ArchivePath {
 /// What is in the archive `name` now: every file's path with its text, every folder's with a `/`
 /// behind. Read on a thread of its own, as the test's is the UI's where there is a window.
 fn held(world: &World, name: &str) -> BTreeMap<String, String> {
+    try_held(world, name).expect("the archive reads")
+}
+
+/// [`held`], or `None` while a save is replacing the archive under the reader.
+fn try_held(world: &World, name: &str) -> Option<BTreeMap<String, String>> {
     let (archives, root) = (world.archives(), place(&world.root(name)));
     let reading = std::thread::spawn(move || read_all(&*archives, root));
     reading.join().unwrap()
 }
 
-fn read_all(archives: &dyn ArchiveFs, root: ArchivePath) -> BTreeMap<String, String> {
+fn read_all(archives: &dyn ArchiveFs, root: ArchivePath) -> Option<BTreeMap<String, String>> {
     let mut folders = vec![root];
     let mut held = BTreeMap::new();
     while let Some(folder) = folders.pop() {
-        for entry in archives.list(&folder).unwrap() {
-            let entry = entry.unwrap();
+        for entry in archives.list(&folder).ok()? {
+            let entry = entry.ok()?;
             let item = folder.join(&entry.name);
             if entry.is_dir_like() {
                 held.insert(format!("{}/", item.inner()), String::new());
                 folders.push(item);
             } else {
-                let body = archives.read(&item, 1 << 20).unwrap();
+                let body = archives.read(&item, 1 << 20).ok()?;
                 held.insert(item.inner().to_owned(), String::from_utf8(body).unwrap());
             }
         }
     }
-    held
+    Some(held)
 }
 
 /// [`held`] for an archive with [`FILES`] in it, changed by `change`.
@@ -871,7 +876,8 @@ fn wait_held(world: &World, cx: &mut VisualTestContext, name: &str, body: &str) 
         cx.run_until_parked();
         // Past the pause after a slow save.
         cx.executor().advance_clock(Duration::from_secs(1));
-        let now = held(world, ZIP);
+        // A save may be replacing the zip right now: read it again on the next turn.
+        let now = try_held(world, ZIP).unwrap_or_default();
         if now.get(name).is_some_and(|now| now == body) {
             return;
         }

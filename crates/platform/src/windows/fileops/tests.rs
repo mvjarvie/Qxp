@@ -14,6 +14,12 @@ use super::recorder::Recorder;
 use crate::types::{FileOp, Landing, OpOutcome, Placed, PutBack, Undo};
 use crate::windows::purge;
 
+/// The temp folder's drive sends nothing to the Recycle Bin (the user turned it off there): the
+/// tests that recycle have nothing to check on this machine.
+fn no_bin() -> bool {
+    !crate::windows::recycle::has_recycle_bin(&std::env::temp_dir())
+}
+
 /// #1005: a cancel stops the Windows engine in the middle of a big file, not after it, and leaves
 /// the original whole and nothing at the destination. `ARKE_BIG_TO` is a folder on another drive
 /// for the move (a move on one drive is a rename). By hand: writes up to 8 GB for a moment.
@@ -273,6 +279,9 @@ fn run_undoable(op: &FileOp) -> Undo {
 
 #[test]
 fn undo_puts_moved_renamed_and_recycled_items_back() {
+    if no_bin() {
+        return;
+    }
     let sb = Sandbox::new("undo");
     let a = sb.file(r"src\a.txt", "aaa");
     let b = sb.file(r"src\report.docx", "bbb");
@@ -364,6 +373,9 @@ fn undo_puts_moved_renamed_and_recycled_items_back() {
 /// own temp files are touched; everything else in the bin is read only.
 #[test]
 fn recycle_bin_lists_purges_and_restores_temp_files() {
+    if no_bin() {
+        return;
+    }
     // Clear leftovers from earlier failed runs (only this test's temp folders).
     let leftovers: Vec<crate::types::RecycledItem> = crate::windows::recycle::list()
         .unwrap()
@@ -972,7 +984,9 @@ fn tracked_move_sends_what_it_cannot_rename_to_the_engine() {
 /// too, but only the folder that went to the bin counts as done.
 #[test]
 fn recycle_progress_counts_only_the_selected_items() {
-    use std::sync::atomic::Ordering;
+    if no_bin() {
+        return;
+    }
     let sb = Sandbox::new("recycle-count");
     sb.file(r"free\a.txt", "a");
     sb.file(r"free\deep\b.txt", "b");
@@ -1165,6 +1179,9 @@ fn failures_of(result: &Result<OpOutcome, PlatformError>) -> Vec<(String, FailRe
 /// with their reasons (and the program), and only what was recycled can be undone.
 #[test]
 fn recycle_keeps_going_and_names_what_failed() {
+    if no_bin() {
+        return;
+    }
     let sb = Sandbox::new("recycle-mixed");
     let a = sb.file(r"m\a.txt", "a");
     let locked = sb.file(r"m\locked.txt", "l");
@@ -1252,6 +1269,9 @@ fn recycling_a_folder_with_unrecyclable_names_says_why() {
 /// real name, not its 8.3 short name.
 #[test]
 fn long_paths_recycle_and_undo_by_their_real_names() {
+    if no_bin() {
+        return;
+    }
     let sb = Sandbox::new("recycle-long");
     let mut deep = sb.0.join("long");
     while deep.as_os_str().len() < 280 {

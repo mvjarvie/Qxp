@@ -1,36 +1,66 @@
-# Qxp's own release: tag vX.Y.Z builds the x64 exe, signs it with our key and publishes it.
+# Qxp's own release: builds the x64 exe, signs it with our key and publishes it, so the installed
+# Qxp updates itself. A tag vX.Y.Z releases that version; a push to main releases the next one
+# (tools/qxp/next-version.sh), unless that commit already has its tag (qxp-sync pushes both).
 # Upstream's workflows are disabled in this fork (Settings > Actions), not deleted, so merges stay clean.
 name: qxp-release
 
 on:
   push:
     tags: ["v*"]
+    branches: [main]
+    paths-ignore: ["**.md"]
 
 permissions:
   contents: write
+
+# One at a time: two quick pushes would both pick the same next version.
+concurrency:
+  group: qxp-release
+  cancel-in-progress: false
 
 jobs:
   release:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: version
+        id: version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            tag="$GITHUB_REF_NAME"
+          elif git tag --points-at HEAD | grep -q '^v'; then
+            echo "this commit has its tag: that run releases it"
+            exit 0
+          else
+            base=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+            tag="v$(bash tools/qxp/next-version.sh "v$base")"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
       - uses: Swatinem/rust-cache@v2
+        if: steps.version.outputs.tag
       - name: build
+        if: steps.version.outputs.tag
         shell: bash
         env:
           ARKE_CHANNEL: stable
           ARKE_RELEASES_REPO: ${{ github.repository }}
-        run: |
-          export ARKE_VERSION="${GITHUB_REF_NAME#v}"
-          cargo build --locked --release -p arke-app --bin arke
+          ARKE_VERSION: ${{ steps.version.outputs.version }}
+        run: cargo build --locked --release -p arke-app --bin arke
       - uses: ./.github/actions/install-inno-setup
+        if: steps.version.outputs.tag
       - name: sign and publish
+        if: steps.version.outputs.tag
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          TAG: ${{ steps.version.outputs.tag }}
+          version: ${{ steps.version.outputs.version }}
         run: |
-          version="${GITHUB_REF_NAME#v}"
           asset="arke-$version.exe" # the updater looks for this name
           cp target/release/arke.exe "$asset"
           # MSYS would turn the /D switches into paths
@@ -42,4 +72,5 @@ jobs:
             rsign sign -W -s "$RUNNER_TEMP/update.key" -t "file:$f version:$version" -x "$f.minisig" "$f"
           done
           rm "$RUNNER_TEMP/update.key"
-          gh release create "$GITHUB_REF_NAME" arke-"$version"*.exe* --title "Qxp $version" --notes "Based on Arke ${GITHUB_REF_NAME}."
+          # A tag made here by the built-in token starts no other run.
+          gh release create "$TAG" --target "$GITHUB_SHA" arke-"$version"*.exe* --title "Qxp $version" --notes "$(git log -1 --format=%s)"

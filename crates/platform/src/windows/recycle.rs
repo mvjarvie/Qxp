@@ -383,10 +383,13 @@ mod tests {
         assert!(!has_recycle_bin(Path::new(r"\\localhost\C$\Users")));
         assert!(!has_recycle_bin(Path::new(r"\\wsl.localhost\Ubuntu\home")));
         assert!(!has_recycle_bin(Path::new(r"\\?\UNC\server\share\x")));
-        // The system drive is a fixed disk.
+        // The system drive is a fixed disk (unless its Recycle Bin is turned off).
         let temp = crate::windows::long_temp_dir();
-        assert!(has_recycle_bin(&temp), "{}", temp.display());
-        assert!(has_recycle_bin(&arke_core::path::verbatim(&temp)));
+        let root = temp.ancestors().last().unwrap_or(&temp);
+        if !crate::windows::fast_recycle::recycling_off(root) {
+            assert!(has_recycle_bin(&temp), "{}", temp.display());
+            assert!(has_recycle_bin(&arke_core::path::verbatim(&temp)));
+        }
         // Relative paths: the copy engine decides.
         assert!(has_recycle_bin(Path::new("relative.txt")));
     }
