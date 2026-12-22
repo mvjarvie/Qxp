@@ -344,7 +344,7 @@ impl Workspace {
     }
 
     /// Removes the page the active tab shows and returns its owner (`None` when a folder shows).
-    fn take_shown_page(&mut self) -> Option<Owner> {
+    pub(super) fn take_shown_page(&mut self) -> Option<Owner> {
         if self.home_open() {
             self.take_home_here().map(|p| p.owner)
         } else if self.settings_open() {

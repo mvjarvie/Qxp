@@ -212,7 +212,7 @@ pub(crate) enum MenuCommand {
     ImportSettings,
     /// Open this file in Qxp's editor.
     QxpEdit,
-    /// Give the selection this color tag (Qxp), or none.
+    /// Put or take off this color tag on the selection (Qxp), or take all off.
     QxpColor(Option<u8>),
     /// Path bar: copy the address as plain text, without quotes.
     CopyAddress,

@@ -1704,18 +1704,16 @@ fn is_backdrop_image(name: &str) -> bool {
         })
 }
 
-/// "Color" (Qxp): the targets' color tag, checked when they all have it.
+/// "Color" (Qxp): the targets' color tags, each checked when they all have it.
 fn color_submenu(targets: &[(std::path::PathBuf, bool)], cx: &gpui::App) -> MenuEntry {
     use crate::qxp::colors;
-    let mut now = targets.iter().map(|(p, _)| colors::of(p, cx));
-    let first = now.next().flatten();
-    let same = now.all(|t| t == first);
+    let now: Vec<Vec<usize>> = targets.iter().map(|(p, _)| colors::of(p, cx)).collect();
     let mut children = vec![
         checked_item(
             t!("qxp.color.none"),
             None,
             MenuCommand::QxpColor(None),
-            same && first.is_none(),
+            now.iter().all(Vec::is_empty),
         ),
         MenuEntry::Separator,
     ];
@@ -1724,7 +1722,7 @@ fn color_submenu(targets: &[(std::path::PathBuf, bool)], cx: &gpui::App) -> Menu
             colors::label(tag),
             None,
             MenuCommand::QxpColor(u8::try_from(tag).ok()),
-            same && first == Some(tag),
+            now.iter().all(|tags| tags.contains(&tag)),
         )
     }));
     MenuEntry::Submenu {

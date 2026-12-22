@@ -69,7 +69,7 @@ pub(in crate::explorer) struct Marks {
     /// Which of them have text typed in Qxp's editor and not saved.
     pub(in crate::explorer) drafts: Vec<bool>,
     /// Their color tags (Qxp, `qxp/colors.rs`).
-    pub(in crate::explorer) colors: Vec<Option<usize>>,
+    pub(in crate::explorer) colors: Vec<Vec<usize>>,
 }
 
 /// Where the items' cloud states come from.
@@ -146,8 +146,8 @@ pub(in crate::explorer) struct Decoration {
     tip: Option<SharedString>,
     /// Unsaved text in Qxp's editor.
     draft: bool,
-    /// Its color tag (Qxp): a tinted folder, or a dot on a file's icon.
-    color: Option<usize>,
+    /// Its color tags (Qxp): a bar left of the icon, and a folder tinted with the last one.
+    colors: Vec<usize>,
 }
 
 impl Explorer {
@@ -332,7 +332,7 @@ impl Explorer {
             cut: marks.cut.get(k).copied().unwrap_or(false),
             tip: cut_off.then(|| whole_name(entry)),
             draft: marks.drafts.get(k).copied().unwrap_or(false),
-            color: marks.colors.get(k).copied().flatten(),
+            colors: marks.colors.get(k).cloned().unwrap_or_default(),
         }
     }
 }
@@ -489,19 +489,22 @@ impl Decoration {
             ItemIcon::Target(target) => entry_icon(target, icon),
             ItemIcon::Type => entry_icon(entry, icon),
         };
-        let visual = match self.color {
-            Some(tag) if entry.is_dir_like() && !matches!(self.icon, ItemIcon::Pictures(_)) => {
+        let visual = match self.colors.last() {
+            Some(&tag) if entry.is_dir_like() && !matches!(self.icon, ItemIcon::Pictures(_)) => {
                 super::cells::folder_icon(icon, Some(tag))
             }
-            Some(tag) => with_tag_dot(visual, tag, icon),
-            None => visual,
+            _ => visual,
         };
         let visual = if arrow {
             with_link_badge(visual, icon)
         } else {
             visual
         };
-        with_app_badge(visual, self.app.clone(), icon)
+        with_tag_bar(
+            with_app_badge(visual, self.app.clone(), icon),
+            &self.colors,
+            icon,
+        )
     }
 
     /// Whether the item is a shortcut that shows its target's thumbnail (#1660) rather than its own
@@ -609,9 +612,31 @@ fn known_visual(entry: &Entry, kind: KnownFolder, icon: Pixels) -> AnyElement {
 
 /// Tests: the marks the views drew of each item, noted where each is drawn, so a view that leaves
 /// one out is told from one that draws it (the window has no text or opacity to read back).
-/// `visual` with a dot of color tag `tag` (Qxp) in its bottom-right corner, as Finder marks files.
-fn with_tag_dot(visual: AnyElement, tag: usize, icon: Pixels) -> AnyElement {
-    let side = (icon * 0.4).max(crate::theme::scaled_px(7.));
+/// The bar of color tags `tags` (Qxp), as QRK's group handle: its colors share its height.
+pub(crate) fn tag_bar(tags: &[usize], height: Pixels) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(gpui::px(1.))
+        .w(crate::theme::scaled_px(4.))
+        .h(height)
+        .children(tags.iter().map(|&tag| {
+            div()
+                .flex_1()
+                .w_full()
+                .rounded(theme::R_FULL)
+                .bg(theme::tag_color(tag))
+        }))
+}
+
+/// `visual`, `icon` wide, with the bar of its tags just left of it: outside its box, so icons with
+/// and without stay in line.
+pub(crate) fn with_tag_bar(visual: AnyElement, tags: &[usize], icon: Pixels) -> AnyElement {
+    if tags.is_empty() {
+        return visual;
+    }
+    let height = icon.min(crate::theme::scaled_px(48.));
     div()
         .relative()
         .flex_none()
@@ -619,13 +644,9 @@ fn with_tag_dot(visual: AnyElement, tag: usize, icon: Pixels) -> AnyElement {
         .child(
             div()
                 .absolute()
-                .bottom_0()
-                .right_0()
-                .size(side)
-                .rounded(theme::R_FULL)
-                .border_1()
-                .border_color(theme::surface())
-                .bg(theme::tag_color(tag)),
+                .top((icon - height) / 2.)
+                .left(-crate::theme::scaled_px(7.))
+                .child(tag_bar(tags, height)),
         )
         .into_any_element()
 }

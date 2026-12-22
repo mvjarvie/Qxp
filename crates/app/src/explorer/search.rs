@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use arke_core::{SearchHit, SearchResults, SearchService, SearchSort};
-use gpui::{Context, ScrollStrategy, UniformListScrollHandle};
+use gpui::{Context, ScrollStrategy, UniformListScrollHandle, Window};
 
 use super::{Explorer, similar};
 
@@ -153,6 +153,15 @@ impl Explorer {
         self.search.scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.search.cursor = None;
         self.similar.unfocus();
+    }
+
+    /// Qxp: everything tagged `tag` on this PC, from its row in the sidebar.
+    pub(crate) fn show_tag(&mut self, tag: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let text = crate::qxp::colors::with_term("", Some(tag));
+        self.write_query(text, None, false, window, cx);
+        self.set_scope(super::scope::Scope::Computer, cx);
+        // The list is what was asked for: the panel would cover it.
+        self.panel.dismiss();
     }
 
     /// Qxp: a search with a `color:` term lists the items of that color (here and below, or all

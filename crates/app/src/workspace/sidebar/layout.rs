@@ -662,7 +662,7 @@ impl Sidebar {
             )
             .when(runs.above_drawn, |d| d.child(places_area));
         if horizontal {
-            return sidebar;
+            return sidebar.children(self.render_tags(cx));
         }
         // Too little room for two tabs: one card for them all (#318), with their count by the
         // heading.
@@ -738,6 +738,7 @@ impl Sidebar {
                 ),
             )
         };
+        let sidebar = sidebar.children(self.render_tags(cx));
         // Dropping in the empty space below the last tab moves it to the end. With sections below
         // the tabs it is a strip: the room left over goes under them (#1091).
         let sidebar = sidebar.child(

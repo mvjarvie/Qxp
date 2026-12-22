@@ -572,10 +572,12 @@ impl Sidebar {
                     TreeIcon::Place(icon) => {
                         crate::assets::place_visual(path, icon, theme::icon(), theme::text_muted())
                     }
-                    TreeIcon::Folder => crate::explorer::folder_icon(
-                        theme::icon(),
-                        crate::qxp::colors::of(path, cx),
-                    ),
+                    TreeIcon::Folder => {
+                        let tags = crate::qxp::colors::of(path, cx);
+                        let folder =
+                            crate::explorer::folder_icon(theme::icon(), tags.last().copied());
+                        crate::explorer::with_tag_bar(folder, &tags, theme::icon())
+                    }
                     TreeIcon::Custom(image) => gpui::img(image)
                         .size(theme::icon())
                         .flex_none()

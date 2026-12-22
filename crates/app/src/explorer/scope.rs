@@ -149,7 +149,7 @@ impl SearchPanel {
     }
 
     /// Esc: closed until the box is focused again or Alt+Down.
-    const fn dismiss(&mut self) {
+    pub(super) const fn dismiss(&mut self) {
         self.dismissed = true;
         self.strip_open = false;
     }

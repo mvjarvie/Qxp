@@ -372,7 +372,7 @@ impl Explorer {
             });
             found
                 .entries
-                .retain(|e| crate::qxp::colors::of(&dir.join(&*e.name), cx) == Some(tag));
+                .retain(|e| crate::qxp::colors::of(&dir.join(&*e.name), cx).contains(&tag));
             found.similar = found.similar.min(found.entries.len());
             self.filter.result = Some(Filtered::new(key, &query, found));
             self.filter.inflight = None;

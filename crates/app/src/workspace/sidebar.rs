@@ -53,6 +53,7 @@ mod pin_drag;
 mod sections;
 mod submenu;
 mod tabs;
+mod tags;
 mod tiles;
 mod tree;
 

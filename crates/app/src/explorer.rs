@@ -167,6 +167,7 @@ pub(crate) use view::cells::{
 };
 #[cfg(test)]
 pub(crate) use view::decor::drawn;
+pub(crate) use view::decor::{tag_bar, with_tag_bar};
 pub(crate) use view::list::grid_columns;
 pub(crate) use view::toasts::{error_toast_keyed, toast_width};
 

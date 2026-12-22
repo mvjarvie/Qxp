@@ -1,5 +1,5 @@
-//! Color tags, as in Finder: an item gets one of seven colors from its menu, a folder is drawn in
-//! it and a file has a dot of it, and the search panel filters by it. Kept by path in
+//! Color tags, as in Finder: an item gets any of seven colors from its menu, shown as a bar left
+//! of its icon (a folder is also drawn in the last one), and the search panel filters by them. Kept by path in
 //! `colors.json` in the roaming folder.
 //! shortcut: a rename or move made outside Qxp loses the color; keep it in the item itself (an
 //! NTFS stream) if that matters.
@@ -18,12 +18,15 @@ use crate::explorer::spawn_thread;
 pub(crate) const NAMES: [&str; crate::theme::TAG_COUNT] =
     ["red", "orange", "yellow", "green", "blue", "purple", "gray"];
 
-/// The tagged items, by their lowercase path: the path as given, and the tag.
+/// One item as `colors.json` keeps it: its path and its tags.
+type Tagged = (PathBuf, Vec<usize>);
+
+/// The tagged items, by their lowercase path: the path as given, and its tags in the order given.
 #[derive(Default)]
 pub(crate) struct Colors {
-    tags: BTreeMap<String, (PathBuf, usize)>,
+    tags: BTreeMap<String, Tagged>,
     /// To the thread that writes `colors.json`, one at a time.
-    writer: Option<flume::Sender<Vec<(PathBuf, usize)>>>,
+    writer: Option<flume::Sender<Vec<Tagged>>>,
 }
 
 impl gpui::Global for Colors {}
@@ -40,13 +43,18 @@ fn file() -> Option<PathBuf> {
     crate::paths::roaming_file("colors.json")
 }
 
-/// `path`'s tag.
-pub(crate) fn of(path: &Path, cx: &gpui::App) -> Option<usize> {
-    let colors = cx.try_global::<Colors>()?;
+/// `path`'s tags, in the order given.
+pub(crate) fn of(path: &Path, cx: &gpui::App) -> Vec<usize> {
+    let Some(colors) = cx.try_global::<Colors>() else {
+        return Vec::new();
+    };
     if colors.tags.is_empty() {
-        return None;
+        return Vec::new();
     }
-    colors.tags.get(&key(path)).map(|(_, tag)| *tag)
+    colors
+        .tags
+        .get(&key(path))
+        .map_or_else(Vec::new, |(_, tags)| tags.clone())
 }
 
 /// The tag `name` (`red`…), also in the app's language.
@@ -90,6 +98,16 @@ pub(crate) fn with_term(query: &str, tag: Option<usize>) -> String {
     }
 }
 
+/// The tags some item has, in their order.
+pub(crate) fn used(cx: &gpui::App) -> Vec<usize> {
+    let Some(colors) = cx.try_global::<Colors>() else {
+        return Vec::new();
+    };
+    (0..NAMES.len())
+        .filter(|tag| colors.tags.values().any(|(_, t)| t.contains(tag)))
+        .collect()
+}
+
 /// The items tagged `tag`, all or those under `root`.
 pub(crate) fn tagged(tag: usize, root: Option<&Path>, cx: &gpui::App) -> Vec<PathBuf> {
     let Some(colors) = cx.try_global::<Colors>() else {
@@ -105,7 +123,9 @@ pub(crate) fn tagged(tag: usize, root: Option<&Path>, cx: &gpui::App) -> Vec<Pat
     colors
         .tags
         .iter()
-        .filter(|(k, (_, t))| *t == tag && under.as_ref().is_none_or(|u| k.starts_with(u.as_str())))
+        .filter(|(k, (_, t))| {
+            t.contains(&tag) && under.as_ref().is_none_or(|u| k.starts_with(u.as_str()))
+        })
         .map(|(_, (path, _))| path.clone())
         .collect()
 }
@@ -138,31 +158,48 @@ pub(crate) fn hits(paths: Vec<PathBuf>, needle: &str) -> Vec<Arc<SearchHit>> {
         .collect()
 }
 
-/// Gives `paths` the tag `tag`, or takes theirs away (`None`).
-pub(crate) fn set(paths: &[PathBuf], tag: Option<usize>, cx: &mut gpui::App) {
+/// Puts tag `tag` on `paths`, takes it off if they all have it, or takes all theirs off (`None`).
+pub(crate) fn toggle(paths: &[PathBuf], tag: Option<usize>, cx: &mut gpui::App) {
     cx.default_global::<Colors>();
     cx.update_global::<Colors, _>(|colors, _| {
-        for path in paths {
-            match tag {
-                Some(tag) => {
-                    colors.tags.insert(key(path), (path.clone(), tag));
-                }
-                None => {
-                    colors.tags.remove(&key(path));
-                }
-            }
-        }
+        colors.apply(paths, tag);
         colors.save();
     });
 }
 
 impl Colors {
+    fn apply(&mut self, paths: &[PathBuf], tag: Option<usize>) {
+        let Some(tag) = tag else {
+            for path in paths {
+                self.tags.remove(&key(path));
+            }
+            return;
+        };
+        let all_have = paths.iter().all(|path| {
+            self.tags
+                .get(&key(path))
+                .is_some_and(|(_, tags)| tags.contains(&tag))
+        });
+        for path in paths {
+            let (_, tags) = self
+                .tags
+                .entry(key(path))
+                .or_insert_with(|| (path.clone(), Vec::new()));
+            if all_have {
+                tags.retain(|t| *t != tag);
+            } else if !tags.contains(&tag) {
+                tags.push(tag);
+            }
+        }
+        self.tags.retain(|_, (_, tags)| !tags.is_empty());
+    }
+
     fn save(&mut self) {
         let Some(file) = file() else {
             return;
         };
         let writer = self.writer.get_or_insert_with(|| {
-            let (tx, rx) = flume::unbounded::<Vec<(PathBuf, usize)>>();
+            let (tx, rx) = flume::unbounded::<Vec<(PathBuf, Vec<usize>)>>();
             spawn_thread("qxp-colors", move || {
                 while let Ok(mut all) = rx.recv() {
                     // Only the newest list matters.
@@ -178,10 +215,13 @@ impl Colors {
     }
 }
 
-fn write(file: &Path, all: &[(PathBuf, usize)]) {
-    let map: BTreeMap<String, &str> = all
+fn write(file: &Path, all: &[(PathBuf, Vec<usize>)]) {
+    let map: BTreeMap<String, Vec<&str>> = all
         .iter()
-        .map(|(path, tag)| (path.to_string_lossy().into_owned(), NAMES[*tag]))
+        .map(|(path, tags)| {
+            let names = tags.iter().map(|tag| NAMES[*tag]).collect();
+            (path.to_string_lossy().into_owned(), names)
+        })
         .collect();
     let done = serde_json::to_vec_pretty(&map)
         .map_err(std::io::Error::other)
@@ -196,16 +236,31 @@ fn write(file: &Path, all: &[(PathBuf, usize)]) {
     }
 }
 
-fn read(file: &Path) -> BTreeMap<String, (PathBuf, usize)> {
-    let map: BTreeMap<String, String> = std::fs::read(file)
+/// An item's tags in `colors.json`: a list, or the single name written before there were several.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Stored {
+    One(String),
+    Many(Vec<String>),
+}
+
+fn read(file: &Path) -> BTreeMap<String, (PathBuf, Vec<usize>)> {
+    let map: BTreeMap<String, Stored> = std::fs::read(file)
         .ok()
         .and_then(|json| serde_json::from_slice(&json).ok())
         .unwrap_or_default();
     map.into_iter()
-        .filter_map(|(path, name)| {
-            let tag = NAMES.iter().position(|n| *n == name)?;
+        .filter_map(|(path, stored)| {
+            let names = match stored {
+                Stored::One(name) => vec![name],
+                Stored::Many(names) => names,
+            };
+            let tags: Vec<usize> = names
+                .iter()
+                .filter_map(|name| NAMES.iter().position(|n| n == name))
+                .collect();
             let path = PathBuf::from(path);
-            Some((key(&path), (path, tag)))
+            (!tags.is_empty()).then(|| (key(&path), (path, tags)))
         })
         .collect()
 }
@@ -243,17 +298,36 @@ mod tests {
         write(
             &file,
             &[
-                (PathBuf::from(r"C:\A\Fotos"), 4),
-                (PathBuf::from(r"C:\b.txt"), 0),
+                (PathBuf::from(r"C:\A\Fotos"), vec![4, 0]),
+                (PathBuf::from(r"C:\b.txt"), vec![0]),
             ],
         );
         let back = read(&file);
         assert_eq!(
             back.get(r"c:\a\fotos"),
-            Some(&(PathBuf::from(r"C:\A\Fotos"), 4))
+            Some(&(PathBuf::from(r"C:\A\Fotos"), vec![4, 0]))
         );
-        assert_eq!(back.get(r"c:\b.txt").map(|t| t.1), Some(0));
+        assert_eq!(back.get(r"c:\b.txt").map(|t| t.1.clone()), Some(vec![0]));
+        // The file as written before there were several.
+        std::fs::write(&file, r#"{"C:\\c":"green"}"#).unwrap();
+        assert_eq!(read(&file).get(r"c:\c").map(|t| t.1.clone()), Some(vec![3]));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_tag_is_added_until_all_have_it_then_taken_off() {
+        let mut colors = Colors::default();
+        let (a, b) = (PathBuf::from("a"), PathBuf::from("b"));
+        let both = [a.clone(), b];
+        colors.apply(std::slice::from_ref(&a), Some(4));
+        colors.apply(&both, Some(0));
+        colors.apply(&both, Some(4));
+        assert_eq!(colors.tags["a"].1, [4, 0]);
+        assert_eq!(colors.tags["b"].1, [0, 4]);
+        colors.apply(&both, Some(4));
+        assert_eq!(colors.tags["a"].1, [0]);
+        colors.apply(&both, Some(0));
+        assert!(colors.tags.is_empty());
     }
 
     #[test]
